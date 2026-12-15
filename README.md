@@ -36,6 +36,10 @@ decision-models-benchmarks --config configs/evaluate/benchmarks.yaml \
 
 An item is correct when the highest-scored option is the gold one. One standard error is about 3.2 points, so only Qwen3-4B's lead is clear; ranks 2–6 are within noise. JevBench is English-only, so there is no per-language split; the families below are its task types.
 
+![JevBench overall accuracy](docs/assets/jevbench/overall.png)
+
+![JevBench accuracy by tier](docs/assets/jevbench/tiers.png)
+
 | Rank | Model | Accuracy | Easy (48) | Original (72) | Hard (111) | ECE ↓ |
 |---|---|---|---|---|---|---|
 | 1 | Qwen3-4B (LoRA) | **70.6** | 100 | **87.5** | **46.8** | **6.8** |
@@ -44,6 +48,8 @@ An item is correct when the highest-scored option is the gold one. One standard 
 | 4 | Qwen3-0.6B (LoRA) | 59.3 | 97.9 | 63.9 | 39.6 | 9.0 |
 | 5 | UltraBERT sigmoid-norm | 58.4 | 100 | 61.1 | 38.7 | 13.7 |
 | 6 | UltraBERT softmax yes | 58.0 | 100 | 65.3 | 35.1 | 13.2 |
+
+![JevBench accuracy by task family](docs/assets/jevbench/families.png)
 
 Accuracy (%) by family; families have 5–19 items, so read them as rough. Chance is the mean of 1/K over the family's items.
 
