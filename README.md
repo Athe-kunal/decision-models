@@ -25,6 +25,50 @@ Two families share one interface, `DecisionModel` (`decision_models/models/base.
 | decoder | `TrieDecoder` | log-probability of "k]" after "Best answer: [" (a candidate trie; LLM-as-Jev, arXiv 2610.02076v3) | L_tree + KL anchors |
 | encoder | `MaskedEncoder` | MLM logit of " yes" (minus " no") at the mask in front of option k | softmax, sigmoid-norm or sqrt-softplus |
 
+## JevBench
+
+The six checkpoints above on the 231 public JevBench items (v1.4.2.2, pinned in `data/sources/download.py`), as rendered by `evaluation/benchmarks.py`:
+
+```bash
+decision-models-benchmarks --config configs/evaluate/benchmarks.yaml \
+    model.kind=encoder model.path=<run dir> "benchmarks=[jevbench]" out=<dir>
+```
+
+An item is correct when the highest-scored option is the gold one. One standard error is about 3.2 points, so only Qwen3-4B's lead is clear; ranks 2–6 are within noise. JevBench is English-only, so there is no per-language split; the families below are its task types.
+
+| Rank | Model | Accuracy | Easy (48) | Original (72) | Hard (111) | ECE ↓ |
+|---|---|---|---|---|---|---|
+| 1 | Qwen3-4B (LoRA) | **70.6** | 100 | **87.5** | **46.8** | **6.8** |
+| 2 | UltraBERT sqrt-softplus | 61.9 | 100 | 69.4 | 40.5 | 23.0 |
+| 3 | UltraBERT softmax yes−no | 61.5 | 100 | 65.3 | 42.3 | 9.6 |
+| 4 | Qwen3-0.6B (LoRA) | 59.3 | 97.9 | 63.9 | 39.6 | 9.0 |
+| 5 | UltraBERT sigmoid-norm | 58.4 | 100 | 61.1 | 38.7 | 13.7 |
+| 6 | UltraBERT softmax yes | 58.0 | 100 | 65.3 | 35.1 | 13.2 |
+
+Accuracy (%) by family; families have 5–19 items, so read them as rough. Chance is the mean of 1/K over the family's items.
+
+| Family | n | Chance | Q-4B | Q-0.6B | UB sqrt | UB yes−no | UB sig | UB yes |
+|---|---|---|---|---|---|---|---|---|
+| easy (extraction, fact, intent, tool) | 48 | 20–50 | 100 | 98 | 100 | 100 | 100 | 100 |
+| original/routing | 12 | 17 | 100 | 58 | 75 | 67 | 42 | 92 |
+| original/extraction | 12 | 25 | 100 | 75 | 75 | 58 | 58 | 58 |
+| original/ordinal | 12 | 25 | 100 | 83 | 83 | 83 | 83 | 83 |
+| original/intent | 12 | 20 | 83 | 75 | 75 | 83 | 75 | 75 |
+| original/policy | 12 | 50 | 75 | 50 | 58 | 50 | 50 | 50 |
+| original/adequacy | 12 | 50 | 67 | 42 | 50 | 50 | 58 | 33 |
+| hard/long_policy | 19 | 30 | 42 | 37 | 32 | **63** | 37 | 32 |
+| hard/multi_hop | 18 | 25 | 33 | 28 | 39 | 39 | **44** | 39 |
+| hard/judge_hard | 17 | 50 | **59** | 47 | 41 | 41 | 41 | 41 |
+| hard/temporal_numeric | 15 | 31 | 27 | 20 | 27 | **40** | 27 | 20 |
+| hard/probability | 10 | 38 | 30 | 40 | 40 | 30 | 30 | 30 |
+| hard/trap | 8 | 38 | **88** | 75 | 75 | 38 | 38 | 38 |
+| hard/ambiguous | 7 | 32 | 57 | 29 | 14 | 29 | 43 | 57 |
+| hard/adversarial | 6 | 33 | 50 | 67 | 50 | 33 | 50 | 33 |
+| hard/tradeoff | 6 | 31 | 33 | 17 | 50 | 33 | 33 | 33 |
+| hard/routing_hard | 5 | 20 | **100** | 80 | 80 | 60 | 60 | 40 |
+
+The probability family is meant to be scored on the full distribution; here it is scored by the top option only. These numbers are not comparable with the [live board](https://benchmarkheaven.com/jev-models), which ranks by chance-corrected Intelligence and Calibration and includes sealed items that are not public.
+
 ## Setup
 
 ```bash
