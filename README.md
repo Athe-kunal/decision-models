@@ -11,6 +11,13 @@
 - 🤗 Sigmoid-norm (with evidence head): [Athekunal/ultrabert-jev-380m-sigmoid-norm](https://huggingface.co/Athekunal/ultrabert-jev-380m-sigmoid-norm)
 - 🤗 Sqrt-softplus: [Athekunal/ultrabert-jev-380m-sqrt-softplus](https://huggingface.co/Athekunal/ultrabert-jev-380m-sqrt-softplus)
 
+**Smaller encoder checkpoints** (UltraBERT-150M, same recipes and learning rate, about 9 points lower on test):
+
+- 🤗 Softmax, "yes": [Athekunal/ultrabert-jev-150m-softmax-yes](https://huggingface.co/Athekunal/ultrabert-jev-150m-softmax-yes)
+- 🤗 Softmax, "yes" − "no": [Athekunal/ultrabert-jev-150m-softmax-yesno](https://huggingface.co/Athekunal/ultrabert-jev-150m-softmax-yesno)
+- 🤗 Sigmoid-norm: [Athekunal/ultrabert-jev-150m-sigmoid-norm](https://huggingface.co/Athekunal/ultrabert-jev-150m-sigmoid-norm)
+- 🤗 Sqrt-softplus: [Athekunal/ultrabert-jev-150m-sqrt-softplus](https://huggingface.co/Athekunal/ultrabert-jev-150m-sqrt-softplus)
+
 **Decoder checkpoints** (LLM-as-Jev, trained for one epoch):
 
 - 🤗 Qwen3-0.6B: [Athekunal/llm-jev-qwen3-0.6b](https://huggingface.co/Athekunal/llm-jev-qwen3-0.6b)
@@ -27,14 +34,14 @@ Two families share one interface, `DecisionModel` (`decision_models/models/base.
 
 ## JevBench
 
-The six checkpoints above on the 231 public JevBench items (v1.4.2.2, pinned in `data/sources/download.py`), as rendered by `evaluation/benchmarks.py`:
+The six checkpoints above (380M and decoders) and the four UltraBERT-150M checkpoints on the 231 public JevBench items (v1.4.2.2, pinned in `data/sources/download.py`), as rendered by `evaluation/benchmarks.py`:
 
 ```bash
 decision-models-benchmarks --config configs/evaluate/benchmarks.yaml \
     model.kind=encoder model.path=<run dir> "benchmarks=[jevbench]" out=<dir>
 ```
 
-An item is correct when the highest-scored option is the gold one. One standard error is about 3.2 points, so only Qwen3-4B's lead is clear; ranks 2–6 are within noise. JevBench is English-only, so there is no per-language split; the families below are its task types.
+An item is correct when the highest-scored option is the gold one. One standard error is about 3.2 points, so only Qwen3-4B's lead is clear; ranks 2–10 are within noise, and UltraBERT-150M scores about the same as the 380M here although it is 9 points lower on the held-out test set. JevBench is English-only, so there is no per-language split; the families below are its task types.
 
 ![JevBench overall accuracy](docs/assets/jevbench/overall.png)
 
@@ -43,35 +50,39 @@ An item is correct when the highest-scored option is the gold one. One standard 
 | Rank | Model | Accuracy | Easy (48) | Original (72) | Hard (111) | ECE ↓ |
 |---|---|---|---|---|---|---|
 | 1 | Qwen3-4B (LoRA) | **70.6** | 100 | **87.5** | **46.8** | **6.8** |
-| 2 | UltraBERT sqrt-softplus | 61.9 | 100 | 69.4 | 40.5 | 23.0 |
-| 3 | UltraBERT softmax yes−no | 61.5 | 100 | 65.3 | 42.3 | 9.6 |
-| 4 | Qwen3-0.6B (LoRA) | 59.3 | 97.9 | 63.9 | 39.6 | 9.0 |
-| 5 | UltraBERT sigmoid-norm | 58.4 | 100 | 61.1 | 38.7 | 13.7 |
-| 6 | UltraBERT softmax yes | 58.0 | 100 | 65.3 | 35.1 | 13.2 |
+| 2 | UltraBERT-380M sqrt-softplus | 61.9 | 100 | 69.4 | 40.5 | 23.0 |
+| 3 | UltraBERT-380M softmax yes−no | 61.5 | 100 | 65.3 | 42.3 | 9.6 |
+| 4 | UltraBERT-150M softmax yes | 59.7 | 97.9 | 63.9 | 40.5 | 8.4 |
+| 5 | Qwen3-0.6B (LoRA) | 59.3 | 97.9 | 63.9 | 39.6 | 9.0 |
+| 6 | UltraBERT-380M sigmoid-norm | 58.4 | 100 | 61.1 | 38.7 | 13.7 |
+| 7 | UltraBERT-150M softmax yes−no | 58.4 | 95.8 | 63.9 | 38.7 | 10.0 |
+| 8 | UltraBERT-150M sigmoid-norm | 58.4 | 95.8 | 63.9 | 38.7 | 10.1 |
+| 9 | UltraBERT-380M softmax yes | 58.0 | 100 | 65.3 | 35.1 | 13.2 |
+| 10 | UltraBERT-150M sqrt-softplus | 57.6 | 95.8 | 58.3 | 40.5 | 21.9 |
 
 ![JevBench accuracy by task family](docs/assets/jevbench/families.png)
 
 Accuracy (%) by family; families have 5–19 items, so read them as rough. Chance is the mean of 1/K over the family's items.
 
-| Family | n | Chance | Q-4B | Q-0.6B | UB sqrt | UB yes−no | UB sig | UB yes |
-|---|---|---|---|---|---|---|---|---|
-| easy (extraction, fact, intent, tool) | 48 | 20–50 | 100 | 98 | 100 | 100 | 100 | 100 |
-| original/routing | 12 | 17 | 100 | 58 | 75 | 67 | 42 | 92 |
-| original/extraction | 12 | 25 | 100 | 75 | 75 | 58 | 58 | 58 |
-| original/ordinal | 12 | 25 | 100 | 83 | 83 | 83 | 83 | 83 |
-| original/intent | 12 | 20 | 83 | 75 | 75 | 83 | 75 | 75 |
-| original/policy | 12 | 50 | 75 | 50 | 58 | 50 | 50 | 50 |
-| original/adequacy | 12 | 50 | 67 | 42 | 50 | 50 | 58 | 33 |
-| hard/long_policy | 19 | 30 | 42 | 37 | 32 | **63** | 37 | 32 |
-| hard/multi_hop | 18 | 25 | 33 | 28 | 39 | 39 | **44** | 39 |
-| hard/judge_hard | 17 | 50 | **59** | 47 | 41 | 41 | 41 | 41 |
-| hard/temporal_numeric | 15 | 31 | 27 | 20 | 27 | **40** | 27 | 20 |
-| hard/probability | 10 | 38 | 30 | 40 | 40 | 30 | 30 | 30 |
-| hard/trap | 8 | 38 | **88** | 75 | 75 | 38 | 38 | 38 |
-| hard/ambiguous | 7 | 32 | 57 | 29 | 14 | 29 | 43 | 57 |
-| hard/adversarial | 6 | 33 | 50 | 67 | 50 | 33 | 50 | 33 |
-| hard/tradeoff | 6 | 31 | 33 | 17 | 50 | 33 | 33 | 33 |
-| hard/routing_hard | 5 | 20 | **100** | 80 | 80 | 60 | 60 | 40 |
+| Family | n | Chance | Q-4B | Q-0.6B | 380 yes | 380 yes−no | 380 sig | 380 sqrt | 150 yes | 150 yes−no | 150 sig | 150 sqrt |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| easy (extraction, fact, intent, tool) | 48 | 20–50 | 100 | 98 | 100 | 100 | 100 | 100 | 98 | 96 | 96 | 96 |
+| original/adequacy | 12 | 50 | **67** | 42 | 33 | 50 | 58 | 50 | 50 | 50 | 50 | 50 |
+| original/extraction | 12 | 25 | **100** | 75 | 58 | 58 | 58 | 75 | 58 | 58 | 58 | 58 |
+| original/intent | 12 | 20 | 83 | 75 | 75 | 83 | 75 | 75 | 75 | 75 | 75 | 75 |
+| original/ordinal | 12 | 25 | **100** | 83 | 83 | 83 | 83 | 83 | 75 | 83 | 75 | 75 |
+| original/policy | 12 | 50 | **75** | 50 | 50 | 50 | 50 | 58 | 50 | 50 | 50 | 50 |
+| original/routing | 12 | 17 | **100** | 58 | 92 | 67 | 42 | 75 | 75 | 67 | 75 | 42 |
+| hard/adversarial | 6 | 33 | 50 | 67 | 33 | 33 | 50 | 50 | 67 | 67 | **83** | 50 |
+| hard/ambiguous | 7 | 32 | 57 | 29 | 57 | 29 | 43 | 14 | 43 | 43 | 57 | 57 |
+| hard/judge_hard | 17 | 50 | **59** | 47 | 41 | 41 | 41 | 41 | 41 | 41 | 41 | 41 |
+| hard/long_policy | 19 | 30 | 42 | 37 | 32 | **63** | 37 | 32 | 47 | 32 | 37 | 42 |
+| hard/multi_hop | 18 | 25 | 33 | 28 | 39 | 39 | 44 | 39 | 39 | 39 | 28 | 44 |
+| hard/probability | 10 | 38 | 30 | 40 | 30 | 30 | 30 | 40 | 30 | **50** | 40 | 30 |
+| hard/routing_hard | 5 | 20 | **100** | 80 | 40 | 60 | 60 | 80 | 40 | 60 | 60 | 60 |
+| hard/temporal_numeric | 15 | 31 | 27 | 20 | 20 | **40** | 27 | 27 | 27 | 20 | 27 | 27 |
+| hard/tradeoff | 6 | 31 | 33 | 17 | 33 | 33 | 33 | **50** | 33 | 33 | 17 | 33 |
+| hard/trap | 8 | 38 | **88** | 75 | 38 | 38 | 38 | 75 | 50 | 38 | 38 | 38 |
 
 The probability family is meant to be scored on the full distribution; here it is scored by the top option only. These numbers are not comparable with the [live board](https://benchmarkheaven.com/jev-models), which ranks by chance-corrected Intelligence and Calibration and includes sealed items that are not public.
 

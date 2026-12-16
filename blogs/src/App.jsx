@@ -12,6 +12,7 @@ import ContextCite from "./sections/ContextCite.jsx";
 import SpanPipeline from "./sections/SpanPipeline.jsx";
 import EncoderLoss from "./sections/EncoderLoss.jsx";
 import Encoder from "./sections/Encoder.jsx";
+import EncoderSize from "./sections/EncoderSize.jsx";
 
 // Sections in reading order; later ones are added as the walkthrough grows.
 const SECTIONS = [
@@ -26,6 +27,7 @@ const SECTIONS = [
   { n: 7, title: "Span data", id: "spans", ready: true },
   { n: 8, title: "Encoder loss", id: "encoder-loss", ready: true },
   { n: 9, title: "Encoder", id: "encoder", ready: true },
+  { n: 10, title: "Encoder size", id: "encoder-size", ready: true },
   // { n: 10, title: "Try it", id: "try", ready: !import.meta.env.PROD },
 ];
 
@@ -59,6 +61,7 @@ export default function App() {
       <SpanPipeline />
       <EncoderLoss />
       <Encoder />
+      <EncoderSize />
       {/* {!import.meta.env.PROD && <TryIt />} */}
     </div>
   );

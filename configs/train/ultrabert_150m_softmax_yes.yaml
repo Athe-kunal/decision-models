@@ -1,0 +1,38 @@
+# UltraBERT-150M as a decision model: one mask per option, full fine-tuning.
+# Recipe "softmax, yes": s_k = logit(" yes") at mask k, softmax over options.
+# Optimizer settings from the model card (AdamW (0.9, 0.98), eps 1e-6, weight
+# decay 0.1, linear schedule with 5% warmup); the learning rate was chosen on
+# dev from {0.8, 1.5, 3, 5} x 1e-5 by the mean over the four recipes (dev
+# 61.1 / 62.7 / 62.5 / 62.1). Launch with configs/accelerate/ddp.yaml.
+model:
+  id: dmis-lab/UltraBERT-150M
+  revision: 545ac9d9c7aece444f014ada5a1e9818132b4d35
+  attention: varlen           # FlashAttention-2 varlen; or sdpa / eager
+  pack_tokens: 32768
+  pack_train: true            # pack rows into one varlen forward (encoder only)
+  gradient_checkpointing: true
+format:
+  template: decision_mlm
+  yes_token: " yes"
+  no_token: null
+  no_word: null
+data:
+  source: Athekunal/llm-jev-reason-long
+  max_tokens: 32768
+  eval_per: 100
+  eval_seed: 20260922         # Fixed across run.seed replicates.
+optim:
+  lr: 1.5e-5
+  betas: [0.9, 0.98]
+  eps: 1.0e-6
+  weight_decay: 0.1
+  batch_size: 32
+  warmup_ratio: 0.05
+  min_lr_ratio: 0.0
+  max_grad_norm: 1.0
+  loss: listwise
+run:
+  out: runs/ultrabert_150m_lr1.5e-5
+  seed: 20260922
+  epochs: 1
+  mixed_precision: bf16
