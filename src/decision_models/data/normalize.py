@@ -6,6 +6,7 @@ Sentences are split after . ! ? and at line breaks.
 
 from collections.abc import Iterable
 import hashlib
+import json
 import re
 import unicodedata
 
@@ -51,3 +52,21 @@ def input_key(example: schema.Example) -> str:
     return hashlib.sha256(
         "\x1f".join(" ".join(words(t)) for t in texts).encode()
     ).hexdigest()
+
+
+def visual_text(text: str) -> str:
+    """Preserves signs, decimals and units when comparing answer choices."""
+    return " ".join(unicodedata.normalize("NFKC", text).split()).casefold()
+
+
+def visual_key(
+    group: str,
+    question: str,
+    options: Iterable[str],
+    parts: tuple[schema.Part, ...] = (),
+) -> str:
+    """Identifies the input across sources and permutations."""
+    fields = [group, visual_text(question), sorted(map(visual_text, options))]
+    if parts:
+        fields.append([(p.name, visual_text(p.text)) for p in parts])
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()

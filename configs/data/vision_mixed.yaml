@@ -2,22 +2,9 @@ out: data/splits/vision_mixed
 train_rows: 10000
 require_boxes: false
 sources:
-  textbookqa:
-    weight: 15
-    adapter: tqa
-    repo: HuggingFaceM4/the_cauldron
-    revision: 847a98a779b1652d65111daf20c972dfcd333605
-    subset: tqa
-  scienceqa:
-    weight: 20
-    adapter: choices
-    repo: lmms-lab/ScienceQA-IMG
-    revision: b9984af01798586705cee1fbdfa80a6dcbef04f1
-  ai2d:
-    weight: 15
-    adapter: grouped
-    repo: tasksource/ai2d
-    revision: 24013c0e6bb313a1fc4dfa79f9db936072f6a3af
+  textbookqa: {weight: 15, adapter: tqa, repo: HuggingFaceM4/the_cauldron, subset: tqa}
+  scienceqa: {weight: 20, adapter: choices, repo: lmms-lab/ScienceQA-IMG}
+  ai2d: {weight: 15, adapter: grouped, repo: tasksource/ai2d}
   text:
     weight: 50
     adapter: text

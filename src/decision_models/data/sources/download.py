@@ -20,6 +20,18 @@ import urllib.request
 from huggingface_hub import constants
 from loguru import logger
 
+# Hub training splits streamed by the vision recipes.
+VISION_REVISIONS = {
+    "HuggingFaceM4/A-OKVQA": "d1b0efa3a436e9101dfbde3752db7607da696c35",
+    "HuggingFaceM4/the_cauldron": "847a98a779b1652d65111daf20c972dfcd333605",
+    "Rowan/vcr": "76c63a5cf6a4dcbaf7215628fe0accbb5d7156fc",
+    "WaltonFuture/geometry3k-mcq": "e7b9762666a3e2fdfe0cd841212b5f40d84eaad2",
+    "lmms-lab/ScienceQA-IMG": "b9984af01798586705cee1fbdfa80a6dcbef04f1",
+    "tasksource/ai2d": "24013c0e6bb313a1fc4dfa79f9db936072f6a3af",
+    "tasksource/iconqa-text": "18c952834f240750908d849c2e4455067a7bf5cd",
+    "vikhyatk/figureqa": "1afe55949decfebe4ccaaa0ce175ff4bce28d24c",
+}
+
 TRAIN_SOURCES: dict[str, dict[str, Any]] = {
     "clinc150": {
         "kind": "hf",

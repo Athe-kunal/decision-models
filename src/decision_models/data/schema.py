@@ -92,14 +92,13 @@ class ImageRef:
     @classmethod
     def from_row(cls, data: Mapping[str, Any]) -> "ImageRef":
         """Restores immutable box coordinates from a Parquet struct."""
-        raw = data["boxes"]
+        boxes = data["boxes"]
+        context = data.get("context", {})
         return cls(
-            path=data["path"],
-            boxes=None
-            if raw is None
-            else tuple((x, y, u, v) for x, y, u, v in raw),
-            evidence=data["evidence"],
-            context=json.loads(data["context"]),
+            data["path"],
+            None if boxes is None else tuple(tuple(b) for b in boxes),
+            data["evidence"],
+            json.loads(context) if isinstance(context, str) else context,
         )
 
 
@@ -237,17 +236,11 @@ class Example:
         meta = json.loads(data.get("meta") or "{}")
         image = data.get("image")
         # The first vision builder stored these fields in metadata.
-        if (
-            "image" not in data
-            and {"image", "boxes", "evidence", "record", "offset", "context"}
-            <= meta.keys()
-        ):
-            image = {
-                "path": meta.pop("image"),
-                "boxes": meta.pop("boxes"),
-                "evidence": meta.pop("evidence"),
-                "context": json.dumps(meta.pop("context")),
-            }
+        legacy = {"image", "boxes", "evidence"}
+        if "image" not in data and legacy | {"record", "offset"} <= meta.keys():
+            image = {k: meta.pop(k) for k in legacy}
+            image["context"] = meta.pop("context", {})
+            image["path"] = image.pop("image")
         return cls(
             id=data["id"],
             source=data["source"],

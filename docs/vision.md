@@ -49,7 +49,7 @@ fields alongside the image, options, gold and boxes.
 
 ## Prepare local sources
 
-The Hub adapters stream pinned training splits. For grounded and joint
+The Hub adapters stream training splits pinned in [download.py](../src/decision_models/data/sources/download.py). For grounded and joint
 builds, stage these files first. Paths are relative to the working directory.
 
 * [Visual-CoT](https://huggingface.co/datasets/deepcs233/Visual-CoT/tree/main/metadata)
@@ -89,11 +89,10 @@ Gold is zero-based. Boxes are normalized xyxy in the full image. Omit boxes
 for missing supervision. An empty list explicitly labels no evidence.
 Keep prompts free of solutions, answer letters and highlighted evidence.
 
-For custom layouts, implement Adapter.decisions and optionally image and
-context. The latter carries gold-independent region references such as VCR
-object proposals. The builder handles image storage, deduplication, splits
-and sampling. Use the registry argument for a private plugin or add an
-instance to ADAPTERS for the CLI.
+Implement Adapter.decisions and optionally override the static image reader.
+Each adapter receives the source name and image hash. Use self.example to
+produce a validated schema.Example. Register the class in ADAPTERS for the
+CLI or supply it to build as shown below.
 
 ```python
 from decision_models.data.vision import adapters, build
@@ -104,12 +103,12 @@ class Quiz(adapters.Adapter):
 
     def decisions(self, row):
         """Yields the decision for the image in row["image"]."""
-        yield adapters.Decision(row["prompt"], row["answers"], row["index"])
+        yield self.example(row["prompt"], row["answers"], row["index"])
 
 
 source = build.Source(adapter="quiz", weight=1, path="quiz/train.jsonl")
 cfg = build.Build(out="data/splits/quiz", sources={"quiz": source})
-build.build(cfg, {**adapters.ADAPTERS, "quiz": Quiz()})
+build.build(cfg, {**adapters.ADAPTERS, "quiz": Quiz})
 ```
 
 ## Splits and provenance
@@ -140,11 +139,9 @@ from decision_models.training import vision
 
 root = "data/splits/vision_joint"
 row = storage.load_examples(root, "train")[0]
-target = vision.load(row, root)
-if target is not None:
-    pixels = target.image
-    if target.boxes is not None:
-        boxes = target.boxes  # gold supervision only
+pixels = vision.load(row, root)  # None for a text-only row
+if row.image is not None:
+    boxes = row.image.boxes  # gold supervision only
 ```
 
 Pass the split root to the vision model and load pixels inside its loss

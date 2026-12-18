@@ -2,6 +2,7 @@
 
 import collections
 from collections.abc import Callable
+from collections.abc import Mapping
 from collections.abc import Sequence
 import json
 import pathlib
@@ -35,10 +36,48 @@ def per_dataset(
     Datasets are drawn in sorted order from one `random.Random(seed)`.
     """
     groups = by_source(rows)
+    return _draw(groups, {k: per for k in groups}, random.Random(seed))
+
+
+def _draw(
+    pools: Mapping[str, list[schema.Example]],
+    quotas: Mapping[str, int],
+    rng: random.Random,
+) -> list[schema.Example]:
+    out = []
+    for name in sorted(quotas):
+        pool = pools[name]
+        out.extend(rng.sample(pool, min(quotas[name], len(pool))))
+    return out
+
+
+def weighted(
+    pools: Mapping[str, list[schema.Example]],
+    weights: Mapping[str, float],
+    total: int,
+    seed: int,
+) -> list[schema.Example]:
+    """Draws without replacement, redistributing shares of exhausted pools."""
+    active = sorted(k for k in pools if pools[k])
     rng = random.Random(seed)
-    out: list[schema.Example] = []
-    for name in sorted(groups):
-        out += rng.sample(groups[name], min(per, len(groups[name])))
+    out = []
+    while active and total:
+        mass = sum(weights[k] for k in active)
+        shares = {k: total * weights[k] / mass for k in active}
+        full = [k for k in active if len(pools[k]) <= shares[k]]
+        if not full:
+            # Largest remainder with deterministic ties.
+            quotas = {k: int(n) for k, n in shares.items()}
+            order = sorted(active, key=lambda k: quotas[k] - shares[k])
+            for k in order[: total - sum(quotas.values())]:
+                quotas[k] += 1
+            out.extend(_draw(pools, quotas, rng))
+            break
+        for k in full:
+            out.extend(pools[k])
+            total -= len(pools[k])
+            active.remove(k)
+    rng.shuffle(out)
     return out
 
 

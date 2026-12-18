@@ -9,11 +9,12 @@ from PIL import Image
 import pytest
 
 from decision_models import config
+from decision_models.data import normalize
+from decision_models.data import sampling
 from decision_models.data import schema
 from decision_models.data import storage
 from decision_models.data.vision import adapters
 from decision_models.data.vision import build
-from decision_models.data.vision import mix
 from decision_models.training import vision
 
 
@@ -26,56 +27,69 @@ def test_configs(name):
         assert source.path or len(source.revision) == 40
 
 
+def _one(cls, **row):
+    (example,) = cls("a", "g").decisions(row)
+    assert example and example.image
+    return example
+
+
 def test_adapters():
-    row = dict(question="Q", choices=["a", "b"])
-    for gold in [{"answer": 1}, {"correct_choice_idx": 1}]:
-        (decision,) = adapters.Choices().decisions(row | gold)
-        assert decision.gold == 1 and decision.boxes is None
-    group = {"inputs": "Q", "choices_list": ["a", "b"], "labels": 1}
-    assert len(list(adapters.Grouped().decisions({"qa": [group, group]}))) == 2
-    entry = {
-        "user": "Question: Why?\nChoices:\nA. one\nB. two\nAnswer with the letter.",
-        "assistant": "Answer: B",
-    }
-    (decision,) = adapters.Textbook().decisions({"texts": [entry]})
-    assert decision == adapters.Decision("Why?", ["one", "two"], 1)
-    (figure,) = adapters.Figure().decisions(
-        {"qa": [{"question": "Q", "answer": "No."}]}
+    for field in ("answer", "correct_choice_idx"):
+        item = _one(
+            adapters.Choices, question="Q", choices=["a", "b"], **{field: 1}
+        )
+        assert item.gold == 1 and item.image.boxes is None
+    qa = dict(inputs="Q", choices_list=["a", "b"], labels=1)
+    group = adapters.Grouped("a", "g")
+    assert len(list(group.decisions({"qa": [qa, qa]}))) == 2
+    prompt = "Question: Why?\nChoices:\nA. one\nB. two\nAnswer with the letter."
+    item = _one(
+        adapters.Textbook, texts=[dict(user=prompt, assistant="Answer: B")]
     )
-    assert figure.gold == 1
-    (geometry,) = adapters.Geometry().decisions(
-        {"problem": "<image>Q\nChoices:\n1\n2", "answer": "2"}
+    assert (item.question, item.options, item.gold) == (
+        "Why?",
+        ("one", "two"),
+        1,
     )
-    assert geometry.gold == 1 and geometry.question == "Q"
+    assert (
+        _one(adapters.Figure, qa=[dict(question="Q", answer="No.")]).gold == 1
+    )
+    item = _one(
+        adapters.Geometry, problem="<image>Q\nChoices:\n1\n2", answer="2"
+    )
+    assert item.gold == 1 and item.question == "Q"
 
 
 def test_boxes():
-    row = dict(
-        question="Q", answer="yes", width=100, height=50, bboxs=[[0, 5, 60, 50]]
+    box = [0, 5, 60, 50]
+    expected = ((0, 0.1, 0.6, 1),)
+    row = dict(question="Q", width=100, height=50, bboxs=[box])
+    binary = _one(adapters.VisualCot, **row, answer="yes")
+    assert binary.image.boxes == expected and binary.gold == 0
+    cot = adapters.VisualCot("a", "g")
+    assert not list(cot.decisions(row | {"answer": "cat"}))
+    mc = _one(
+        adapters.VisualCot,
+        **row,
+        answer="yes",
+        multiple_choices=["b", "c", "d"],
     )
-    (binary,) = adapters.VisualCot().decisions(row)
-    assert binary.boxes == [(0, 0.1, 0.6, 1)] and binary.gold == 0
-    assert not list(adapters.VisualCot().decisions(row | {"answer": "cat"}))
-    (mc,) = adapters.VisualCot().decisions(
-        row | {"multiple_choices": ["b", "c", "d"]}
-    )
-    assert mc.options[mc.gold] == "yes"
-    geo = adapters.GeoEvidence()
+    assert mc.answer == "yes"
     aerial = dict(
         question="Q",
         question_type="single_choice",
         choices=[dict(label="A", text="one"), dict(label="B", text="two")],
         answer_labels=["B"],
         original_size=[100, 50],
-        bbox_original=[0, 5, 60, 50],
+        bbox_original=box,
         plain_file_name="plain.png",
     )
-    (item,) = geo.decisions(aerial)
-    assert item.boxes == binary.boxes and item.gold == 1
+    item = _one(adapters.GeoEvidence, **aerial)
+    assert item.image.boxes == expected and item.gold == 1
+    geo = adapters.GeoEvidence("a", "g")
     assert geo.image(aerial) == "plain.png"
-    assert not list(
-        geo.decisions(aerial | {"question_type": "multiple_choice"})
-    )
+    aerial["question_type"] = "multiple_choice"
+    assert not list(geo.decisions(aerial))
     qa = dict(
         question_text="Q",
         answer_choice_texts=["a", "b"],
@@ -83,10 +97,14 @@ def test_boxes():
         rationale_label=1,
         rationale_choice_tokens=[[], [{"object_indices": [0, 0]}]],
     )
-    (vcr,) = adapters.Vcr().decisions(
-        row | dict(annotations=[qa], boxes=[[0, 5, 60, 50, 0.99]])
+    vcr = _one(
+        adapters.Vcr,
+        **row,
+        objects=["person"],
+        annotations=[qa],
+        boxes=[box + [0.99]],
     )
-    assert vcr.boxes == binary.boxes and vcr.evidence == "rationale"
+    assert vcr.image.boxes == expected and vcr.image.evidence == "rationale"
 
 
 def test_capacity_and_conflicts():
@@ -98,40 +116,44 @@ def test_capacity_and_conflicts():
         source="b",
         image=schema.ImageRef("a.png", ((0, 0, 1, 1),), "provided"),
     )
-    assert mix.key("g", "Q", a.options) == mix.key("g", " q ", b.options)
-    assert mix.key("g", "Q", ["1", "-1"]) != mix.key("g", "Q", ["1", "1"])
+    key = normalize.visual_key
+    assert key("g", "Q", a.options) == key("g", " q ", b.options)
+    assert key("g", "Q", ["1", "-1"]) != key("g", "Q", ["1", "1"])
     counts = collections.Counter()
-    assert mix.deduplicate([a, b], counts) == [b]
-    assert not mix.deduplicate([a, dataclasses.replace(b, gold=0), a], counts)
+    assert build._deduplicate([a, b], counts) == [b]
+    assert not build._deduplicate(
+        [a, dataclasses.replace(b, gold=0), a], counts
+    )
     assert counts == {"copies": 1, "conflicting": 3}
     pools = {
         "a": [a],
         "b": [dataclasses.replace(b, id=str(i)) for i in range(8)],
     }
-    selected = mix.sample(pools, {"a": 0.9, "b": 0.1}, 6, 1)
+    selected = sampling.weighted(pools, {"a": 0.9, "b": 0.1}, 6, 1)
     assert len({r.id for r in selected}) == 6 and a in selected
 
 
-def test_build_round_trip(tmp_path):
-    records = []
-    for i in range(32):
-        path = tmp_path / f"{i}.png"
-        Image.new("RGB", (8, 5), (i, 0, 0)).save(path)
-        for j, boxes in enumerate(
-            [None, [], [[0.1, 0, 1, 0.5]], [[0, 0, 2, 1]]]
-        ):
-            records.append(
-                dict(
-                    image=path.name,
+def _quiz(root, variants):
+    path = root / "quiz.jsonl"
+    with path.open("w") as f:
+        for i in range(32):
+            image = f"{i}.png"
+            Image.new("RGB", (8, 5), (i, 0, 0)).save(root / image)
+            for j, fields in enumerate(variants):
+                row = dict(
+                    image=image,
                     question=f"Q{j}",
                     options=["one", "two"],
                     gold=1,
-                    boxes=boxes,
                 )
-            )
-    source = tmp_path / "rows.jsonl"
-    source.write_text("".join(json.dumps(r) + "\n" for r in records))
-    src = build.Source("prepared", 1, path=str(source))
+                print(json.dumps(row | fields), file=f)
+    return str(path)
+
+
+def test_build_round_trip(tmp_path):
+    boxes = [None, [], [[0.1, 0, 1, 0.5]], [[0, 0, 2, 1]]]
+    source = _quiz(tmp_path, [dict(boxes=b) for b in boxes])
+    src = build.Source("prepared", 1, path=source)
     cfg = build.Build(
         str(tmp_path / "out"), {"a": src, "b": src}, eval_fraction=0.3
     )
@@ -142,13 +164,12 @@ def test_build_round_trip(tmp_path):
     assert len(train) + len(held) == 96
     assert not {r.group for r in train} & {r.group for r in held}
     assert all(r.answer == "two" for r in train + held)
-    examples = {
-        r.question: vision.load(r.reordered([1, 0]), cfg.out) for r in train
-    }
+    examples = {r.question: r.reordered([1, 0]).image for r in train}
     assert examples["Q0"] and examples["Q1"] and examples["Q2"]
     assert examples["Q0"].boxes is None and examples["Q1"].boxes == ()
     assert examples["Q2"].boxes == ((0.1, 0, 1, 0.5),)
-    assert examples["Q2"].image.size == (8, 5)
+    pixels = vision.load(train[0], cfg.out)
+    assert pixels and pixels.size == (8, 5)
     assert build.build(cfg) == result
     blocked = tmp_path / "deny"
     blocked.write_text(train[0].group)
@@ -178,7 +199,7 @@ def test_invalid_source(tmp_path: Path):
 def test_custom_adapter_on_pinned_train_split(tmp_path, monkeypatch):
     class Custom(adapters.Adapter):
         def decisions(self, row):
-            yield adapters.Decision(row["prompt"], ("left", "right"), 0)
+            yield self.example(row["prompt"], ("left", "right"), 0)
 
     def stream(repo, subset, *, revision, split, streaming):
         assert (repo, subset, revision) == ("test/demo", "a", "abc")
@@ -200,7 +221,7 @@ def test_custom_adapter_on_pinned_train_split(tmp_path, monkeypatch):
         train_rows=3,
         eval_per=2,
     )
-    manifest = build.build(cfg, {"custom": Custom()})
+    manifest = build.build(cfg, {"custom": Custom})
     assert manifest["train"] == {"demo": 3}
     assert manifest["eval"] == {"demo": 2}
     assert manifest["train_evidence"] == {"missing": 3}
@@ -212,28 +233,21 @@ def test_shared_schema_and_mixed_splits(tmp_path, example):
         dataset = storage.to_dataset([dataclasses.replace(example, id=split)])
         assert "image" not in dataset.column_names
         storage.save(dataset, text / f"{split}.parquet")
-    source = tmp_path / "quiz.jsonl"
-    records = []
-    for i in range(24):
-        image = f"{i}.png"
-        Image.new("RGB", (4, 4), (0, i, 0)).save(tmp_path / image)
-        records.append(
+    source = _quiz(
+        tmp_path,
+        [
             dict(
-                image=image,
-                question="Q",
-                options=["one", "two"],
-                gold=0,
                 parts=[dict(name="Fact", text="one")],
                 spans=[dict(part=0, start=0, end=3)],
                 boxes=[[0, 0, 1, 1]],
             )
-        )
-    source.write_text("".join(json.dumps(r) + "\n" for r in records))
+        ],
+    )
     cfg = build.Build(
         str(tmp_path / "mix"),
         {
             "text_pool": build.Source("text", 1, path=str(text)),
-            "quiz": build.Source("prepared", 1, path=str(source)),
+            "quiz": build.Source("prepared", 1, path=source),
         },
         train_rows=2,
         eval_fraction=0.4,
@@ -253,25 +267,26 @@ def test_shared_schema_and_mixed_splits(tmp_path, example):
         assert [
             schema.Example.from_row(r) for r in storage.to_dataset(batch)
         ] == batch
-    assert mix.key("g", "Q", plain.options) != mix.key(
-        "g", "Q", plain.options, combined.parts
-    )
+    assert normalize.visual_key(
+        "g", "Q", plain.options
+    ) != normalize.visual_key("g", "Q", plain.options, combined.parts)
 
 
-def test_old_vision_metadata(example):
+@pytest.mark.parametrize("extras", [{}, {"context": {"objects": ["person"]}}])
+def test_old_vision_metadata(example, extras):
     legacy = dataclasses.replace(
         example,
         meta=dict(
             image="x.png",
             boxes=[],
             evidence="cells",
-            context={},
+            **extras,
             record=1,
             offset=0,
         ),
     )
     parsed = schema.Example.from_row(legacy.to_row())
-    assert parsed.image == schema.ImageRef("x.png", (), "cells")
+    assert parsed.image == schema.ImageRef("x.png", (), "cells", **extras)
     assert parsed.meta == {"record": 1, "offset": 0}
     with pytest.raises(ValueError, match="xyxy"):
         schema.ImageRef("x.png", ((0, 0, -1, 1),))

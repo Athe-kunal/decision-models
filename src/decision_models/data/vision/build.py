@@ -16,11 +16,14 @@ import datasets
 from PIL import Image
 
 from decision_models import config
+from decision_models.data import normalize
+from decision_models.data import processing
 from decision_models.data import sampling
 from decision_models.data import schema
 from decision_models.data import storage
+from decision_models.data.sources import download
 from decision_models.data.vision import adapters
-from decision_models.data.vision import mix
+from decision_models.data.vision import open_image
 
 
 @dataclasses.dataclass
@@ -34,6 +37,11 @@ class Source:
     repo: str = ""
     revision: str = ""
     subset: str | None = None
+
+    def __post_init__(self) -> None:
+        """Resolve shared pins before recording the source in the manifest."""
+        if self.repo and not self.revision:
+            self.revision = download.VISION_REVISIONS.get(self.repo, "")
 
 
 @dataclasses.dataclass
@@ -72,14 +80,8 @@ def _image(value: Any, source: Source) -> Image.Image:
     if isinstance(value, dict) and value.get("bytes") is not None:
         with Image.open(io.BytesIO(value["bytes"])) as image:
             return image.convert("RGB")
-    root = Path(source.images or Path(source.path).parent).resolve()
-    path = (
-        root / (value["path"] if isinstance(value, dict) else value)
-    ).resolve()
-    if not path.is_relative_to(root):
-        raise ValueError(f"Image outside source root: {path}")
-    with Image.open(path) as image:
-        return image.convert("RGB")
+    root = Path(source.images or Path(source.path).parent)
+    return open_image(root, value["path"] if isinstance(value, dict) else value)
 
 
 def image_id(image: Image.Image) -> str:
@@ -89,28 +91,28 @@ def image_id(image: Image.Image) -> str:
     return digest.hexdigest()
 
 
-def _valid(item: adapters.Decision) -> bool:
-    options = list(map(mix.normalize, item.options))
-    return bool(
-        item.question.strip()
-        and len(options) >= 2
-        and all(options)
-        and len(options) == len(set(options))
-        and type(item.gold) is int
-        and 0 <= item.gold < len(options)
-        and (
-            item.boxes is None
-            or all(
-                0 <= x < u <= 1 and 0 <= y < v <= 1 for x, y, u, v in item.boxes
-            )
-        )
+def _deduplicate(
+    rows: Iterable[schema.Example], counts: collections.Counter[str]
+) -> list[schema.Example]:
+    """Prefer annotated copies without changing first-occurrence order."""
+    ordered = list(rows)
+    kept, copies, conflicts = processing.dedupe_indices(
+        [r.id for r in ordered],
+        [normalize.visual_text(r.answer) for r in ordered],
     )
+    counts.update(copies=copies, conflicting=conflicts)
+    annotated = {}
+    if copies:
+        for row in ordered:
+            if row.image and row.image.boxes is not None:
+                annotated.setdefault(row.id, row)
+    return [annotated.get(ordered[i].id, ordered[i]) for i in kept]
 
 
 def _rows(
     cfg: Build,
     images: Path,
-    registry: Mapping[str, adapters.Adapter],
+    registry: Mapping[str, type[adapters.Adapter]],
     counts: collections.Counter[str],
 ) -> Iterable[schema.Example]:
     blocked = (
@@ -123,54 +125,31 @@ def _rows(
             continue
         adapter = registry[source.adapter]
         for index, row in enumerate(_records(source)):
-            decisions = list(adapter.decisions(row))
+            image = _image(adapter.image(row), source)
+            group = image_id(image)
+            decisions = list(adapter(name, group).decisions(row))
             if not decisions:
                 counts["ineligible_records"] += 1
                 continue
-            image = _image(adapter.image(row), source)
-            group = image_id(image)
             if group in blocked:
                 counts["excluded"] += len(decisions)
                 continue
             path = images / f"{group}.png"
             if not path.exists():
                 image.save(path)
-            context = adapter.context(row)
-            for offset, item in enumerate(decisions):
-                if not _valid(item):
+            for offset, example in enumerate(decisions):
+                if example is None:
                     counts["invalid"] += 1
                     continue
-                identity = mix.key(
-                    group, item.question, item.options, item.parts
-                )
-                ref = schema.ImageRef(
-                    f"images/{path.name}",
-                    None
-                    if item.boxes is None
-                    else tuple((x, y, u, v) for x, y, u, v in item.boxes),
-                    item.evidence,
-                    context,
-                )
-                example = schema.Example(
-                    identity,
-                    name,
-                    item.parts,
-                    item.question,
-                    tuple(item.options),
-                    item.gold,
-                    group=group,
-                    meta={"record": index, "offset": offset},
-                    image=ref,
-                    spans=item.spans,
-                )
-                # Avoid leaking the fixed positive slot of Visual7W in eval.
-                order = list(range(len(item.options)))
-                random.Random(f"{cfg.seed}:{identity}").shuffle(order)
-                yield example.reordered(order)
+                order = list(range(len(example.options)))
+                random.Random(f"{cfg.seed}:{example.id}").shuffle(order)
+                meta = {**example.meta, "record": index, "offset": offset}
+                yield dataclasses.replace(example.reordered(order), meta=meta)
 
 
 def build(
-    cfg: Build, registry: Mapping[str, adapters.Adapter] = adapters.ADAPTERS
+    cfg: Build,
+    registry: Mapping[str, type[adapters.Adapter]] = adapters.ADAPTERS,
 ) -> dict[str, Any]:
     """Builds one mix, reserving the same images across stages for a seed.
 
@@ -209,39 +188,31 @@ def build(
             if folder.resolve() == Path(cfg.out).resolve():
                 raise ValueError("Output cannot overwrite the text input")
             for split in ("train", "eval"):
-                with (folder / f"{split}.parquet").open("rb") as data:
-                    checksums[f"{name}/{split}"] = hashlib.file_digest(
-                        data, "sha256"
-                    ).hexdigest()
+                checksums[f"{name}/{split}"] = download.sha256(
+                    folder / f"{split}.parquet"
+                )
         elif src.path:
-            with Path(src.path).open("rb") as data:
-                checksums[name] = hashlib.file_digest(
-                    data, "sha256"
-                ).hexdigest()
+            checksums[name] = download.sha256(Path(src.path))
     out = Path(cfg.out)
     images = out / "images"
     images.mkdir(parents=True, exist_ok=True)
     counts: collections.Counter[str] = collections.Counter()
-    rows = mix.deduplicate(_rows(cfg, images, registry, counts), counts)
-    pools: dict[str, list[schema.Example]] = collections.defaultdict(list)
-    held = []
+    rows = _deduplicate(_rows(cfg, images, registry, counts), counts)
+    candidates, held = [], []
     for row in rows:
         if cfg.require_boxes and (row.image is None or not row.image.boxes):
             counts["no_boxes"] += 1
             continue
-        if (
-            random.Random(f"{cfg.seed}:{row.group}").random()
-            < cfg.eval_fraction
-        ):
-            held.append(row)
-        else:
-            pools[row.source].append(row)
+        draw = random.Random(f"{cfg.seed}:{row.group}").random()
+        (held if draw < cfg.eval_fraction else candidates).append(row)
+    pools = sampling.by_source(candidates)
     # Keep existing text splits intact. Sample each text folder as one
     # weighted pool while preserving original source labels for metrics.
     seen = {row.id for row in rows}
     for name, src in cfg.sources.items():
         if src.adapter != "text":
             continue
+        pools[name] = []
         for split, target in (("train", pools[name]), ("eval", held)):
             for row in storage.load_examples(src.path, split):
                 if row.image is not None or row.id in seen:
@@ -250,7 +221,7 @@ def build(
                 target.append(row)
     held = sampling.per_dataset(held, cfg.eval_per, cfg.seed)
     weights = {name: src.weight for name, src in cfg.sources.items()}
-    train = mix.sample(pools, weights, cfg.train_rows, cfg.seed)
+    train = sampling.weighted(pools, weights, cfg.train_rows, cfg.seed)
     if not train or not held:
         raise ValueError(
             "Empty train or eval split. Check input groups and eval_fraction."
@@ -258,7 +229,7 @@ def build(
     manifest: dict[str, Any] = {
         "config": dataclasses.asdict(cfg),
         "metadata_sha256": checksums,
-        "dropped": dict(counts),
+        "dropped": dict(+counts),
         "shortfall": cfg.train_rows - len(train),
     }
     for split, part in (("train", train), ("eval", held)):

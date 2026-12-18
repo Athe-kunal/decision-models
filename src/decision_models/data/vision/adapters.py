@@ -8,56 +8,92 @@ import dataclasses
 import re
 from typing import Any
 
+from decision_models.data import normalize
 from decision_models.data import schema
 
 Row = Mapping[str, Any]
 Box = schema.Box
+Examples = Iterable[schema.Example | None]
 
 
 @dataclasses.dataclass(frozen=True)
-class Decision:
-    """One question with zero-based gold and optional normalized xyxy boxes.
-
-    None means unannotated. An empty sequence explicitly labels no evidence.
-    """
-
-    question: str
-    options: Sequence[str]
-    gold: int
-    boxes: Sequence[Box] | None = None
-    evidence: str = "missing"
-    parts: tuple[schema.Part, ...] = ()
-    spans: tuple[schema.Span, ...] = ()
-
-
 class Adapter(abc.ABC):
-    """Converts one image record without performing any training I/O."""
+    """Binds a source record to its image and emits shared Examples."""
 
-    def image(self, row: Row) -> Any:
+    source: str
+    group: str
+
+    @staticmethod
+    def image(row: Row) -> Any:
         """Returns a PIL image, encoded image dict or local relative path."""
         return row["image"]
 
-    def context(self, row: Row) -> dict[str, Any]:
-        """Returns image-level references available without the gold label."""
-        return {}
-
     @abc.abstractmethod
-    def decisions(self, row: Row) -> Iterable[Decision]:
-        """Yields eligible decisions, excluding hints that disclose gold."""
+    def decisions(self, row: Row) -> Examples:
+        """Yields one example per question, or None for an invalid label."""
+
+    def example(
+        self,
+        question: str,
+        options: Sequence[str],
+        gold: int,
+        boxes: Sequence[Box] | None = None,
+        evidence: str = "missing",
+        parts: tuple[schema.Part, ...] = (),
+        spans: tuple[schema.Span, ...] = (),
+        *,
+        context: Row | None = None,
+    ) -> schema.Example | None:
+        """Validates one question without dropping its siblings."""
+        folded = set(map(normalize.visual_text, options))
+        if not question.strip() or "" in folded or len(folded) != len(options):
+            return None
+        if type(gold) is not int:
+            return None
+        try:
+            image = schema.ImageRef(
+                f"images/{self.group}.png",
+                tuple(boxes) if boxes is not None else None,
+                evidence if boxes is not None else "missing",
+                context or {},
+            )
+            return schema.Example(
+                normalize.visual_key(self.group, question, options, parts),
+                self.source,
+                parts,
+                question,
+                tuple(options),
+                gold,
+                spans,
+                group=self.group,
+                image=image,
+            )
+        except ValueError:
+            return None
+
+    def _binary(
+        self, question: str, answer: str, boxes: list[Box] | None = None
+    ) -> Examples:
+        label = answer.strip().rstrip(".").casefold()
+        if label in ("yes", "no"):
+            gold = int(label == "no")
+            yield self.example(
+                question, ("Yes", "No"), gold, boxes, "visual_cot"
+            )
 
 
 class Prepared(Adapter):
     """Local JSONL with optional normalized boxes, e.g. rendered tables."""
 
-    def decisions(self, row: Row) -> Iterable[Decision]:
+    def decisions(self, row: Row) -> Examples:
         """Reads the common interchange format."""
         boxes = row.get("boxes")
-        yield Decision(
+        yield self.example(
             row["question"],
             row["options"],
             row["gold"],
-            boxes,
-            row.get("evidence", "provided") if boxes is not None else "missing",
+            None if boxes is None else [tuple(box) for box in boxes],
+            row.get("evidence", "provided"),
             tuple(schema.Part(**p) for p in row.get("parts", ())),
             tuple(schema.Span(**s) for s in row.get("spans", ())),
         )
@@ -66,30 +102,31 @@ class Prepared(Adapter):
 class Choices(Adapter):
     """ScienceQA-IMG and A-OKVQA have different gold fields."""
 
-    def decisions(self, row: Row) -> Iterable[Decision]:
+    def decisions(self, row: Row) -> Examples:
         """Excludes solutions, lectures and direct answers."""
         gold = row["answer"] if "answer" in row else row["correct_choice_idx"]
-        yield Decision(row["question"], row["choices"], gold)
+        yield self.example(row["question"], row["choices"], gold)
 
 
 class Grouped(Adapter):
     """Text-choice IconQA and AI2D from tasksource."""
 
-    def image(self, row: Row) -> Any:
+    @staticmethod
+    def image(row: Row) -> Any:
         """Expects one shared image."""
         (image,) = row["images"]
         return image
 
-    def decisions(self, row: Row) -> Iterable[Decision]:
+    def decisions(self, row: Row) -> Examples:
         """Expands each image group."""
         for qa in row["qa"]:
-            yield Decision(qa["inputs"], qa["choices_list"], qa["labels"])
+            yield self.example(qa["inputs"], qa["choices_list"], qa["labels"])
 
 
 class Textbook(Grouped):
     """TextbookQA lettered questions from the Cauldron."""
 
-    def decisions(self, row: Row) -> Iterable[Decision]:
+    def decisions(self, row: Row) -> Examples:
         """Maps the answer letter before any option shuffling."""
         for item in row["texts"]:
             question, sep, choices = item["user"].partition("\nChoices:\n")
@@ -100,34 +137,20 @@ class Textbook(Grouped):
                 pairs = re.findall(r"^([A-Z])\. (.+)$", choices, re.M)
                 keys = [key for key, _ in pairs]
                 if keys.count(match[1]) == 1:
-                    yield Decision(
+                    yield self.example(
                         question.removeprefix("Question: "),
                         [value for _, value in pairs],
                         keys.index(match[1]),
                     )
 
 
-def _binary(
-    question: str, answer: str, boxes: list[Box] | None = None
-) -> Iterable[Decision]:
-    label = answer.strip().rstrip(".").casefold()
-    if label in ("yes", "no"):
-        yield Decision(
-            question,
-            ("Yes", "No"),
-            int(label == "no"),
-            boxes,
-            "visual_cot" if boxes else "missing",
-        )
-
-
 class Figure(Adapter):
     """FigureQA grouped chart questions."""
 
-    def decisions(self, row: Row) -> Iterable[Decision]:
+    def decisions(self, row: Row) -> Examples:
         """Chart marks alone do not identify question-specific evidence."""
         for qa in row["qa"]:
-            yield from _binary(qa["question"], qa["answer"])
+            yield from self._binary(qa["question"], qa["answer"])
 
 
 def _scale(
@@ -143,13 +166,13 @@ def _scale(
 class VisualCot(Adapter):
     """Visual7W and the binary subset of VSR."""
 
-    def decisions(self, row: Row) -> Iterable[Decision]:
+    def decisions(self, row: Row) -> Examples:
         """Adds the positive answer to Visual7W's three distractors."""
         boxes = _scale(row["bboxs"], row["width"], row["height"])
         if not boxes:
             return
         if "multiple_choices" in row:
-            yield Decision(
+            yield self.example(
                 row["question"],
                 [row["answer"], *row["multiple_choices"]],
                 0,
@@ -157,22 +180,23 @@ class VisualCot(Adapter):
                 "visual_cot",
             )
         else:
-            yield from _binary(row["question"], row["answer"], boxes)
+            yield from self._binary(row["question"], row["answer"], boxes)
 
 
 class GeoEvidence(Adapter):
     """Single-choice aerial questions without visible evidence overlays."""
 
-    def image(self, row: Row) -> str:
+    @staticmethod
+    def image(row: Row) -> str:
         """Returns the unmarked full view."""
         return row["plain_file_name"]
 
-    def decisions(self, row: Row) -> Iterable[Decision]:
+    def decisions(self, row: Row) -> Examples:
         """Scales labels in original image coordinates."""
         if row["question_type"] == "single_choice":
             (key,) = row["answer_labels"]
             labels = [choice["label"] for choice in row["choices"]]
-            yield Decision(
+            yield self.example(
                 row["question"],
                 [c["text"] for c in row["choices"]],
                 labels.index(key),
@@ -184,55 +208,49 @@ class GeoEvidence(Adapter):
 class Vcr(Adapter):
     """VCR answer selection with weak labels from rationale references."""
 
-    def context(self, row: Row) -> dict[str, Any]:
-        """Preserves all proposals in object index order for e.g. [person2]."""
-        return {
-            "objects": row["objects"],
-            "regions": _scale(
-                [b[:4] for b in row["boxes"]], row["width"], row["height"]
-            ),
-        }
-
-    def decisions(self, row: Row) -> Iterable[Decision]:
-        """Resolves object references from the correct rationale."""
+    def decisions(self, row: Row) -> Examples:
+        """Preserves object order and resolves gold rationale references."""
+        regions = _scale(
+            [b[:4] for b in row["boxes"]], row["width"], row["height"]
+        )
+        context = {"objects": row["objects"], "regions": regions}
         for qa in row["annotations"]:
             rationale = qa["rationale_choice_tokens"][qa["rationale_label"]]
             ids = sorted({i for t in rationale for i in t["object_indices"]})
-            boxes = _scale(
-                [row["boxes"][i][:4] for i in ids], row["width"], row["height"]
-            )
-            yield Decision(
+            boxes = [regions[i] for i in ids]
+            yield self.example(
                 qa["question_text"],
                 qa["answer_choice_texts"],
                 qa["answer_label"],
                 boxes or None,
-                "rationale" if boxes else "missing",
+                "rationale",
+                context=context,
             )
 
 
 class Geometry(Grouped):
     """Geometry3K with a separate answer string."""
 
-    def decisions(self, row: Row) -> Iterable[Decision]:
+    def decisions(self, row: Row) -> Examples:
         """Requires a unique match in the listed options."""
         question, sep, text = row["problem"].partition("Choices:")
         choices = [s.strip() for s in text.splitlines() if s.strip()]
         if sep and choices.count(row["answer"]) == 1:
-            yield Decision(
+            yield self.example(
                 question.replace("<image>", "").strip(),
                 choices,
                 choices.index(row["answer"]),
             )
 
 
-ADAPTERS: dict[str, Adapter] = {
-    "prepared": Prepared(),
-    "choices": Choices(),
-    "grouped": Grouped(),
-    "tqa": Textbook(),
-    "figureqa": Figure(),
-    "visual_cot": VisualCot(),
-    "geo": GeoEvidence(),
-    "vcr": Vcr(),
-    "geometry": Geometry(),
+ADAPTERS: dict[str, type[Adapter]] = {
+    "prepared": Prepared,
+    "choices": Choices,
+    "grouped": Grouped,
+    "tqa": Textbook,
+    "figureqa": Figure,
+    "visual_cot": VisualCot,
+    "geo": GeoEvidence,
+    "vcr": Vcr,
+    "geometry": Geometry,
 }

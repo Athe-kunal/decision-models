@@ -16,9 +16,4 @@ sources:
     adapter: visual_cot
     path: data/vision/visual_cot/metadata/vsr_cot_train.jsonl
     images: data/vision/visual_cot/images/vsr
-  vcr:
-    weight: 15
-    adapter: vcr
-    repo: Rowan/vcr
-    revision: 76c63a5cf6a4dcbaf7215628fe0accbb5d7156fc
-    subset: image_examples
+  vcr: {weight: 15, adapter: vcr, repo: Rowan/vcr, subset: image_examples}
