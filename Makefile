@@ -58,8 +58,9 @@ download:
 data: download
 	$(PY) -m decision_models.data.build --config configs/data/reason_long_nimble.yaml $(ARGS)
 
+DECODER_ACCELERATE ?= $(if $(findstring siglip2,$(CONFIG)),ddp,fsdp2)
 train-decoder:
-	CUDA_VISIBLE_DEVICES=$(GPUS) $(ACCELERATE) launch --config_file configs/accelerate/fsdp2.yaml \
+	CUDA_VISIBLE_DEVICES=$(GPUS) $(ACCELERATE) launch --config_file configs/accelerate/$(DECODER_ACCELERATE).yaml \
 		--num_processes $(NPROC) -m decision_models.training.decoder --config $(CONFIG) $(ARGS)
 
 train-encoder:

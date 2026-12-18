@@ -906,7 +906,6 @@ a.sec { text-decoration: none; }
 .vision-fork::after { transform: rotate(180deg); }
 .vision-lane { background: var(--surface); border-radius: 14px; padding: 18px 10px; font-size: 15px; }
 .vision-lane strong { color: var(--lane); font: 600 20px var(--display); }
-.vision-lane:last-child { outline: 1px dashed var(--lane); outline-offset: -1px; }
 .vision-seq { margin-top: 12px; }
 .vision-seq span, .vision-seq code { display: inline-block; font: 13px var(--mono); padding: 5px; background: var(--raised); }
 .vision-seq span { color: var(--c1); margin-right: 6px; }

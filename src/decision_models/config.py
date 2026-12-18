@@ -262,12 +262,25 @@ class TrieObjectiveConfig:
 
 
 @dataclasses.dataclass
+class VisionConfig:
+    """Optional fixed-grid SigLIP 2 tower. Empty id selects text-only."""
+
+    id: str = ""
+    revision: str | None = None
+    pretrained: bool = False
+    queries: int = 16
+    box_weight: float = 1.0
+    lr: float = 3e-4
+
+
+@dataclasses.dataclass
 class DecoderTrainConfig:
     """Everything one decoder training run reads."""
 
     model: DecoderModelConfig = dataclasses.field(
         default_factory=DecoderModelConfig
     )
+    vision: VisionConfig = dataclasses.field(default_factory=VisionConfig)
     objective: TrieObjectiveConfig = dataclasses.field(
         default_factory=TrieObjectiveConfig
     )
@@ -288,18 +301,6 @@ class EncoderOptimConfig(OptimConfig):
     """
 
     loss: Loss = "listwise"
-
-
-@dataclasses.dataclass
-class VisionConfig:
-    """Optional fixed-grid SigLIP 2 tower. Empty id selects text-only."""
-
-    id: str = ""
-    revision: str | None = None
-    pretrained: bool = False
-    queries: int = 16
-    box_weight: float = 1.0
-    lr: float = 3e-4
 
 
 @dataclasses.dataclass

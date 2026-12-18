@@ -1,9 +1,9 @@
 # Vision decisions
 
-UltraBERT supports joint training in this PR. Qwen3 is the planned
-decoder target. The [blog walkthrough](../blogs/src/sections/Vision.jsx)
-shows how the visual prefix would feed its answer trie. The current
-Qwen3 trainer reads text only.
+[UltraBERT](#train-ultrabert-with-siglip-2) and
+[Qwen3](#train-qwen3-with-siglip-2) share the same mixed splits, SigLIP 2
+tower, projection, box head and trainer. The [blog walkthrough](https://athe-kunal.github.io/decision-models/blog/#vision)
+compares mask scoring with the answer trie.
 
 ## Set the data directory once
 
@@ -210,17 +210,54 @@ box_supervised (fraction of rows contributing box loss). The built-in
 evaluation reports decision metrics. Use vision.box_weight=0 for the
 starter or mixed recipe with no spatial labels.
 
-### Predict regions
+## Train Qwen3 with SigLIP 2
 
-The run stores the vision weights and architecture under model/vision.
+Build `vision_mixed_grounded` once as above. The [decoder recipe](../configs/train/qwen3_siglip2.yaml)
+uses pretrained Qwen3-0.6B with rank-16 LoRA at 1e-4. SigLIP 2 starts
+with random weights and trains at 3e-4 along with the projection and
+box head. Only the Qwen3 base weights are frozen in LoRA mode.
+
+```sh
+make train-decoder CONFIG=configs/train/qwen3_siglip2.yaml GPUS=0
+
+# Larger dense Qwen3 with pretrained SigLIP 2
+make train-decoder CONFIG=configs/train/qwen3_siglip2.yaml GPUS=0,1 \
+  ARGS="model.id=Qwen/Qwen3-4B vision.pretrained=true vision.lr=3e-5 run.out=runs/qwen3_4b_pretrained"
+
+# Full Qwen3 fine-tuning with a frozen reference copy
+make train-decoder CONFIG=configs/train/qwen3_siglip2.yaml GPUS=0,1 \
+  ARGS="model.finetune=full optim.lr=1e-5 run.out=runs/qwen3_full"
+```
+
+Use dense Qwen3 checkpoints. Qwen3.5 and Qwen-VL have different backbones.
+The Make target selects DDP for `siglip2` recipes. For renamed configs set
+`DECODER_ACCELERATE=ddp`. Each rank holds the complete model, so allow
+extra memory for full fine-tuning. Text-only recipes keep their FSDP2 default.
+
+Qwen3 reads the projected patches before the question. All answer paths
+share one image encoding. The decision objective keeps the tree loss and
+configured KL anchors. The reference sees the same patches without
+gradients, using either the disabled adapter or a frozen language model.
+On annotated images the hidden state at the closing bracket of the gold
+answer conditions the same box queries and loss as UltraBERT. During
+prediction the cached trie selects the answer first. A second language
+pass reads that suffix with the existing patches to predict regions.
+
+## Predict regions
+
+Vision weights live under `model/vision` for full runs and
+`adapter/vision` for LoRA. Pass the run directory to load either model.
+LoRA also requires access to the original Qwen3 base model.
 Keep the split folder available. If it moves, set model.image_root to
 the new directory. Predictions condition on the selected option.
 
 ```python
-from decision_models.models.encoder import MaskedEncoder
 from decision_models.data import storage
+from decision_models.models.decoder import TrieDecoder
+from decision_models.models.encoder import MaskedEncoder
 
-model = MaskedEncoder.from_run("runs/ultrabert_siglip2")
+model = TrieDecoder.for_inference("runs/qwen3_siglip2")
+# For UltraBERT use model = MaskedEncoder.from_run("runs/ultrabert_siglip2")
 rows = storage.load_examples(str(model.image_root), "eval")
 image_row = next(r for r in rows if r.image is not None)
 scores, regions = model.predict_boxes(image_row)

@@ -138,6 +138,10 @@ class Trainer:
                 f"{self.accelerator.num_processes} processes"
             )
         set_seed(run.seed)
+        if mixed and self.accelerator.distributed_type.name == "FSDP":
+            raise ValueError(
+                "Use configs/accelerate/ddp.yaml for mixed vision training"
+            )
         if self.accelerator.is_main_process:
             logger.add(self.out / "train.log")
             config.save(raw_config, self.out / "config.yaml")
@@ -243,7 +247,7 @@ class Trainer:
             params[0].dtype,
         )
         groups: list[dict[str, Any]] = [{"params": params}]
-        tower = getattr(model.unwrapped, "vision", None)
+        tower = getattr(model, "vision", None)
         if tower is not None:
             visual = set(tower.parameters())
             groups = [

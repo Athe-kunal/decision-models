@@ -132,6 +132,14 @@ class DecisionModel(abc.ABC):
 
         return extract_model_from_parallel(self.network)
 
+    def checkpoint_barrier(self, accelerator: Any) -> None:
+        """Synchronizes ranks before writing a checkpoint."""
+        if self.device.type == "cpu" and torch.distributed.is_initialized():
+            # Accelerate passes GPU IDs even for Gloo on MPS-capable hosts.
+            torch.distributed.barrier()
+        else:
+            accelerator.wait_for_everyone()
+
     def trainable_parameters(self) -> Iterator[nn.Parameter]:
         """The parameters the optimizer updates."""
         return (p for p in self.network.parameters() if p.requires_grad)
