@@ -10,6 +10,7 @@ decision-models-build-vision --config configs/data/vision_starter.yaml
 | Recipe under configs/data | Target | Inputs |
 |---|---:|---|
 | [vision_starter.yaml](../configs/data/vision_starter.yaml) | 10k | AI2D, ScienceQA-IMG and TextbookQA |
+| [vision_mixed.yaml](../configs/data/vision_mixed.yaml) | 10k | Half existing text decisions, half starter images |
 | [vision_grounded.yaml](../configs/data/vision_grounded.yaml) | 30k | Visual7W, binary VSR, GeoEvidence and weakly grounded VCR |
 | [vision_joint.yaml](../configs/data/vision_joint.yaml) | 100k | Twelve decision sources, with optional evidence |
 
@@ -17,6 +18,34 @@ The grounded warm-up uses only decisions with nonempty box labels. Pure
 referring expressions and open-ended QA require different objectives. The
 joint recipe includes decision-only data. Treat the weights as experiment
 settings. Smaller targets still scan the sources for conflicts.
+
+## Combine text and images
+
+All three input forms use `schema.Example`. A text-only row has
+`image=None`. An image question can have empty parts, or combine named
+passages and character spans with an ImageRef and its spatial targets.
+Text-only Parquet files keep the original columns. Mixed files use a
+nullable image struct with a relative path, boxes, evidence and context.
+
+Build the existing text splits with `make data`, or point the mixed recipe
+at another directory containing train.parquet and eval.parquet.
+
+```sh
+decision-models-build-vision --config configs/data/vision_mixed.yaml \
+  sources.text.path=data/splits/reason_long_nimble
+```
+
+Each text folder contributes one weighted training pool. Its original source
+names and train/eval assignments are preserved. Use already cleaned text
+splits with unique IDs. The evaluation cap applies per original source.
+The text adapter is incompatible with require_boxes.
+
+To supply both kinds of evidence on one prepared JSONL row, add these
+fields alongside the image, options, gold and boxes.
+
+```json
+{"parts":[{"name":"Passage","text":"Revenue rose."}],"spans":[{"part":0,"start":8,"end":12}]}
+```
 
 ## Prepare local sources
 
@@ -94,7 +123,7 @@ separated list of benchmark image hashes via exclude_groups. Compute these
 with build.image_id on RGB images. Crops, recompressions, related pages
 and semantic overlaps require separate checks.
 
-The duplicate key includes image identity, normalized question and sorted
+The duplicate key includes image identity, text parts, normalized question and sorted
 options. Conflicts remove the entire key. When copies agree, prefer a row
 with evidence. Apply source weights after filtering, redistribute exhausted
 quotas and sample without replacement. manifest.json records revisions,
@@ -112,14 +141,15 @@ from decision_models.training import vision
 root = "data/splits/vision_joint"
 row = storage.load_examples(root, "train")[0]
 target = vision.load(row, root)
-pixels = target.image
-if target.boxes is not None:
-    boxes = target.boxes  # gold supervision only
+if target is not None:
+    pixels = target.image
+    if target.boxes is not None:
+        boxes = target.boxes  # gold supervision only
 ```
 
 Pass the split root to the vision model and load pixels inside its loss
 and scoring paths. Apply geometric transforms to boxes and pixels together.
-Use row.meta["context"] for object references. VCR rationale mentions
+Use row.image.context for object references. VCR rationale mentions
 are weak supervision. Mask the localization loss when boxes are missing.
 Existing text encoders ignore pixels. This data path does not implement
 SigLIP, a box loss or a multimodal training entry point.

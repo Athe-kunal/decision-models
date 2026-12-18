@@ -25,7 +25,7 @@ from decision_models.data.vision import mix
 
 @dataclasses.dataclass
 class Source:
-    """One local JSONL file or a revision-pinned Hub training split."""
+    """A text split folder, local vision JSONL or pinned Hub training split."""
 
     adapter: str
     weight: float
@@ -119,6 +119,8 @@ def _rows(
         else set()
     )
     for name, source in sorted(cfg.sources.items()):
+        if source.adapter == "text":
+            continue
         adapter = registry[source.adapter]
         for index, row in enumerate(_records(source)):
             decisions = list(adapter.decisions(row))
@@ -138,24 +140,28 @@ def _rows(
                 if not _valid(item):
                     counts["invalid"] += 1
                     continue
-                identity = mix.key(group, item.question, item.options)
-                meta = {
-                    "image": f"images/{path.name}",
-                    "boxes": item.boxes,
-                    "evidence": item.evidence,
-                    "record": index,
-                    "offset": offset,
-                    "context": context,
-                }
+                identity = mix.key(
+                    group, item.question, item.options, item.parts
+                )
+                ref = schema.ImageRef(
+                    f"images/{path.name}",
+                    None
+                    if item.boxes is None
+                    else tuple((x, y, u, v) for x, y, u, v in item.boxes),
+                    item.evidence,
+                    context,
+                )
                 example = schema.Example(
                     identity,
                     name,
-                    (),
+                    item.parts,
                     item.question,
                     tuple(item.options),
                     item.gold,
                     group=group,
-                    meta=meta,
+                    meta={"record": index, "offset": offset},
+                    image=ref,
+                    spans=item.spans,
                 )
                 # Avoid leaking the fixed positive slot of Visual7W in eval.
                 order = list(range(len(item.options)))
@@ -187,14 +193,27 @@ def build(
     checksums = {}
     for name, src in cfg.sources.items():
         if (
-            src.adapter not in registry
+            (src.adapter not in registry and src.adapter != "text")
             or bool(src.repo) == bool(src.path)
             or (src.repo and not src.revision)
             or not math.isfinite(src.weight)
             or src.weight <= 0
         ):
             raise ValueError(f"Invalid source: {name}")
-        if src.path:
+        if src.adapter == "text":
+            if cfg.require_boxes or not src.path:
+                raise ValueError(
+                    "Text sources need a path and require_boxes=false"
+                )
+            folder = Path(src.path)
+            if folder.resolve() == Path(cfg.out).resolve():
+                raise ValueError("Output cannot overwrite the text input")
+            for split in ("train", "eval"):
+                with (folder / f"{split}.parquet").open("rb") as data:
+                    checksums[f"{name}/{split}"] = hashlib.file_digest(
+                        data, "sha256"
+                    ).hexdigest()
+        elif src.path:
             with Path(src.path).open("rb") as data:
                 checksums[name] = hashlib.file_digest(
                     data, "sha256"
@@ -207,7 +226,7 @@ def build(
     pools: dict[str, list[schema.Example]] = collections.defaultdict(list)
     held = []
     for row in rows:
-        if cfg.require_boxes and not row.meta["boxes"]:
+        if cfg.require_boxes and (row.image is None or not row.image.boxes):
             counts["no_boxes"] += 1
             continue
         if (
@@ -217,6 +236,18 @@ def build(
             held.append(row)
         else:
             pools[row.source].append(row)
+    # Keep existing text splits intact. Sample each text folder as one
+    # weighted pool while preserving original source labels for metrics.
+    seen = {row.id for row in rows}
+    for name, src in cfg.sources.items():
+        if src.adapter != "text":
+            continue
+        for split, target in (("train", pools[name]), ("eval", held)):
+            for row in storage.load_examples(src.path, split):
+                if row.image is not None or row.id in seen:
+                    raise ValueError(f"Expected unique text-only row: {row.id}")
+                seen.add(row.id)
+                target.append(row)
     held = sampling.per_dataset(held, cfg.eval_per, cfg.seed)
     weights = {name: src.weight for name, src in cfg.sources.items()}
     train = mix.sample(pools, weights, cfg.train_rows, cfg.seed)
@@ -234,7 +265,9 @@ def build(
         storage.save(storage.to_dataset(part), out / f"{split}.parquet")
         manifest[split] = dict(collections.Counter(r.source for r in part))
         manifest[f"{split}_evidence"] = dict(
-            collections.Counter(r.meta["evidence"] for r in part)
+            collections.Counter(
+                r.image.evidence if r.image else "text_only" for r in part
+            )
         )
     (out / "manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n"

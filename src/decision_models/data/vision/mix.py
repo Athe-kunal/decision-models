@@ -17,9 +17,16 @@ def normalize(text: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", text).split()).casefold()
 
 
-def key(group: str, question: str, options: Iterable[str]) -> str:
+def key(
+    group: str,
+    question: str,
+    options: Iterable[str],
+    parts: tuple[schema.Part, ...] = (),
+) -> str:
     """Identifies the input across sources and permutations."""
     fields = [group, normalize(question), sorted(map(normalize, options))]
+    if parts:
+        fields.append([(p.name, normalize(p.text)) for p in parts])
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
@@ -42,7 +49,11 @@ def deduplicate(
             counts["conflicting"] += 2
         else:
             counts["copies"] += 1
-            if previous.meta["boxes"] is None and row.meta["boxes"] is not None:
+            if (
+                (previous.image is None or previous.image.boxes is None)
+                and row.image is not None
+                and row.image.boxes is not None
+            ):
                 unique[row.id] = row
     return list(unique.values())
 

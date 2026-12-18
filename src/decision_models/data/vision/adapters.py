@@ -8,8 +8,10 @@ import dataclasses
 import re
 from typing import Any
 
+from decision_models.data import schema
+
 Row = Mapping[str, Any]
-Box = tuple[float, float, float, float]
+Box = schema.Box
 
 
 @dataclasses.dataclass(frozen=True)
@@ -24,6 +26,8 @@ class Decision:
     gold: int
     boxes: Sequence[Box] | None = None
     evidence: str = "missing"
+    parts: tuple[schema.Part, ...] = ()
+    spans: tuple[schema.Span, ...] = ()
 
 
 class Adapter(abc.ABC):
@@ -54,6 +58,8 @@ class Prepared(Adapter):
             row["gold"],
             boxes,
             row.get("evidence", "provided") if boxes is not None else "missing",
+            tuple(schema.Part(**p) for p in row.get("parts", ())),
+            tuple(schema.Span(**s) for s in row.get("spans", ())),
         )
 
 
