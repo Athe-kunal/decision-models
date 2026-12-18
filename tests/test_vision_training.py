@@ -1,4 +1,4 @@
-"""Tiny offline UltraBERT and fixed-grid SigLIP 2 training."""
+"""Offline UltraBERT and Qwen3 training with tiny SigLIP 2 towers."""
 
 import dataclasses
 import random
@@ -6,6 +6,7 @@ import random
 from omegaconf import OmegaConf
 from PIL import Image
 import pytest
+from tokenizers import decoders
 import torch
 import transformers
 
@@ -13,6 +14,7 @@ from decision_models import config
 from decision_models.data import schema
 from decision_models.data import storage
 from decision_models.losses import boxes
+from decision_models.models import decoder
 from decision_models.models import encoder
 from decision_models.training import encoder as train_encoder
 from decision_models.training import trainer
@@ -84,26 +86,39 @@ def mixed(tmp_path, encoder_dir, example):
 def test_mixed_gradients(mixed):
     cfg, _, rows = mixed
     model = train_encoder.build(cfg, torch.device("cpu"))
+    _check_gradients(model, rows, model.unwrapped.model)
+
+
+def _check_gradients(model, rows, language):
     model.train()
-    branch = model.unwrapped.vision
-    assert branch
+    tower = model.vision
+    assert tower
     assert model.num_tokens(rows[1]) == model.num_tokens(rows[0]) + 16
     for i, row in enumerate(rows):
         model.network.zero_grad(set_to_none=True)
-        output = model.loss(row, random.Random(3))
-        assert torch.isfinite(output.loss)
-        output.loss.backward()
-        assert output.logs["box_supervised"].item() == int(i >= 2)
-        assert (branch.queries.grad is not None) == (i >= 2)
-        assert (branch.project[0].weight.grad is not None) == (i > 0)
+        out = model.loss(row, random.Random(5))
+        assert torch.isfinite(out.loss)
+        assert out.logs["box_supervised"] == int(i >= 2)
+        if isinstance(model, decoder.TrieDecoder):
+            assert out.logs["tree"] > 0
+        torch.testing.assert_close(
+            out.loss.detach(),
+            out.logs["decision_loss"]
+            + tower.cfg.box_weight * out.logs["box_loss"],
+        )
+        out.loss.backward()
+        assert any(
+            p.grad is not None and p.grad.abs().sum() > 0
+            for p in language.parameters()
+        )
+        assert (tower.queries.grad is not None) == (i >= 2)
+        assert (tower.project[0].weight.grad is not None) == (i > 0)
         if i:
             assert any(
                 p.grad is not None and p.grad.abs().sum() > 0
-                for p in branch.tower.parameters()
+                for p in tower.tower.parameters()
             )
-        assert any(
-            p.grad is not None for p in model.unwrapped.model.parameters()
-        )
+    model.network.zero_grad(set_to_none=True)
 
 
 def test_mixed_trainer(mixed):
@@ -168,3 +183,42 @@ def test_matching():
         boxes.loss(pred, targets), boxes.loss(pred, targets.flip(0))
     )
     assert boxes.loss(pred, targets) < boxes.loss(pred, targets[:0])
+
+
+@pytest.mark.parametrize("mode", ["lora", "full"])
+def test_qwen_mixed_training(mixed, decoder_dir, mode):
+    enc, _, rows = mixed
+    raw = config.merge(
+        config.DecoderTrainConfig,
+        "configs/train/qwen3_siglip2.yaml",
+        [
+            f"model.id={decoder_dir}",
+            f"model.finetune={mode}",
+            f"vision.id={enc.vision.id}",
+            "vision.queries=3",
+            "vision.box_weight=0.5",
+            f"data.source={enc.data.source}",
+            "data.gen_per=0",
+            "run.mixed_precision='no'",
+            "optim.batch_size=4",
+            f"run.out={enc.run.out}",
+        ],
+    )
+    cfg = OmegaConf.to_object(raw)
+    assert isinstance(cfg, config.DecoderTrainConfig)
+    model = decoder.TrieDecoder.for_training(cfg, torch.device("cpu"))
+    _check_gradients(model, rows, model.unwrapped)
+    trainer.launch(cfg, raw, lambda device: model)
+    loaded = decoder.TrieDecoder.for_inference(
+        cfg.run.out, device="cpu", merge=False
+    )
+    scores = loaded.score(rows)
+    assert not torch.equal(scores[0], scores[1])
+    pred, regions = loaded.predict_boxes(dataclasses.replace(rows[-1], gold=1))
+    torch.testing.assert_close(pred, scores[1])
+    assert regions.shape == (3, 5)
+    assert torch.isfinite(regions).all()
+    torch.testing.assert_close(loaded.predict_boxes(rows[-1]), (pred, regions))
+    # Preserve contiguous characters for Transformers' stop-string matcher.
+    loaded.tokenizer.backend_tokenizer.decoder = decoders.Fuse()
+    assert loaded.generate_answer(rows[1]) is not None

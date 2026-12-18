@@ -15,7 +15,7 @@ function Figure({ evidence = false }) {
 function Branch({ decoder, training }) {
   return (
     <div className="vision-lane" style={{ "--lane": decoder ? "var(--c2)" : "var(--c3)" }}>
-      <strong>{decoder ? "Qwen3 · proposed" : "UltraBERT · implemented"}</strong>
+      <strong>{decoder ? "Qwen3 · decoder" : "UltraBERT · encoder"}</strong>
       <div className="vision-seq">
         <span>576 patches</span> Which bar is taller?
         <code>{decoder ? "[1] Left  [2] Right  Best answer: [" : "[1] <mask> Left  [2] <mask> Right"}</code>
@@ -42,7 +42,7 @@ export default function Vision() {
       <p className="lede small">
         Follow one illustrated question through two alternative models. Each gets its own trainable
         SigLIP 2 tower and a projection to its language model’s width. Text rows skip the tower.
-        The encoder runs today. The Qwen3 vision branch is a design for future training.
+        UltraBERT scores every mask at once. Qwen3 reuses the visual prompt across the answer trie.
       </p>
       <Toggle id="vision-mode" label="Stage" value={mode} onChange={setMode}
         options={[["train", "Training"], ["infer", "Inference"]]} />
@@ -64,7 +64,7 @@ export default function Vision() {
       </div>
       <p className="lede small">{training
         ? "The answer label selects the state for localization. The image stays unmarked. Missing box labels skip the spatial loss."
-        : "The predicted answer selects the state for localization. For Qwen3, this would require reading the winning suffix through its closing bracket."}</p>
+        : "The predicted answer selects the state for localization. Qwen3 reads the winning suffix through its closing bracket to get that state."}</p>
     </section>
   );
 }

@@ -19,6 +19,7 @@ from torch import nn
 from torch.profiler import record_function
 
 from decision_models.models import decoder
+from decision_models.models.vision import Vision
 
 if TYPE_CHECKING:
     from peft import PeftModel
@@ -158,6 +159,8 @@ def _logits(
     seqs: Sequence[Sequence[int]],
     device: torch.device | str,
     pad: int,
+    prefix: torch.Tensor | None = None,
+    ground: Vision | None = None,
 ) -> TensorDict:
     """Gold-path logits, reply-start logits, and each sequence's last logits.
 
@@ -166,8 +169,13 @@ def _logits(
     since its fields have different leading sizes.
     """
     positions = [p for p, _, _ in ex.path] + [ex.reply]  # T + 1 positions
-    at, last = decoder.batched_logits(model, seqs, positions, device, pad)
-    return TensorDict(path=at[:-1], reply=at[-1], last=last, batch_size=[])
+    at, last, pred = decoder.batched_logits(
+        model, seqs, positions, device, pad, prefix, ground
+    )
+    out = TensorDict(path=at[:-1], reply=at[-1], last=last, batch_size=[])
+    if pred is not None:
+        out["boxes"] = pred
+    return out
 
 
 def _loss_terms(
@@ -213,6 +221,8 @@ def compute(
     device: torch.device | str,
     pad: int,
     reference: nn.Module | None = None,
+    prefix: torch.Tensor | None = None,
+    ground: Vision | None = None,
 ) -> TensorDict:
     """L_tree and the anchors L_mass, L_out, L_pos (Eqs. 2-3) for one row.
 
@@ -228,9 +238,11 @@ def compute(
       device: Where the inputs go.
       pad: The tokenizer's pad id.
       reference: p0 for full fine-tuning; None for LoRA.
+      prefix: Projected patches shared by current and reference passes.
+      ground: Optional head for the gold suffix.
 
     Returns:
-      A TensorDict [] of four scalars: tree, mass, out, pos.
+      Four loss scalars plus optional gold-path region predictions.
     """
     seqs = [ex.input_ids] + [ex.prompt + n for n, _ in ex.off_path]
     peft_model = getattr(model, "module", model)  # Unwraps DDP.
@@ -239,7 +251,7 @@ def compute(
     # record_function names the phases in a torch.profiler trace
     # (decision_models.profiling.profile_step); outside one it does nothing.
     with record_function("p_theta_forward"):
-        cur = _logits(model, ex, seqs, device, pad)
+        cur = _logits(model, ex, seqs, device, pad, prefix, ground)
     if reference is not None:
         p0_model, p0_context = reference, contextlib.nullcontext()
     else:
@@ -247,7 +259,7 @@ def compute(
         lora = cast("PeftModel", peft_model)
         p0_model, p0_context = lora, lora.disable_adapter()
     with record_function("p0_forward"), torch.no_grad(), p0_context:
-        ref = _logits(p0_model, ex, seqs, device, pad)
+        ref = _logits(p0_model, ex, seqs, device, pad, prefix)
     n_path, n_off = len(ex.path), len(ex.off_path)
     legal = legal_mask(
         [x for _, x, _ in ex.path] + [x for _, x in ex.off_path],
@@ -270,4 +282,7 @@ def compute(
             gold,
             weight,
         )
-    return TensorDict(tree=tree, mass=mass, out=out, pos=pos, batch_size=[])
+    terms = TensorDict(tree=tree, mass=mass, out=out, pos=pos, batch_size=[])
+    if ground is not None:
+        terms["boxes"] = cur["boxes"]
+    return terms

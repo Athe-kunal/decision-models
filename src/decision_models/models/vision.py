@@ -8,10 +8,14 @@ import torch
 from torch import nn
 
 from decision_models import config
+from decision_models.data import schema
+from decision_models.data.vision import open_image
+from decision_models.losses import boxes
+from decision_models.models import base
 
 
 class Vision(nn.Module):
-    """Projects image patches into the MLM and reads evidence after fusion."""
+    """Projects image patches and reads evidence after fusion."""
 
     def __init__(
         self,
@@ -82,10 +86,44 @@ class Vision(nn.Module):
     def predict(
         self, patches: torch.Tensor, answer: torch.Tensor
     ) -> torch.Tensor:
-        """Queries contextual image patches with one option's mask state."""
-        query = self.queries + answer
+        """Queries contextual patches with the mask or answer suffix state."""
+        query = self.queries + answer.to(self.queries.dtype)
+        patches = patches.to(query.dtype)
         features, _ = self.attend(query, patches, patches, need_weights=False)
         raw = self.head(query + features).float()
         start, fraction = raw[:, :4].sigmoid().chunk(2, dim=-1)
         end = start + (1 - start) * fraction
         return torch.cat([start, end, raw[:, 4:]], dim=-1)
+
+    def read(self, root: Path, image: schema.ImageRef) -> torch.Tensor:
+        """Decodes one image relative to its split directory."""
+        return self.pixels(open_image(root, image.path))
+
+    def objective(
+        self,
+        decision: torch.Tensor,
+        logs: dict[str, torch.Tensor],
+        image: schema.ImageRef | None,
+        predictions: torch.Tensor | None,
+    ) -> base.LossOutput:
+        """Combines decision and optional region losses for either backbone."""
+        spatial = decision.new_zeros(())
+        if predictions is not None:
+            assert image is not None and image.boxes is not None
+            target = torch.as_tensor(
+                image.boxes, device=decision.device, dtype=torch.float32
+            ).reshape(-1, 4)
+            spatial = boxes.loss(predictions, target)
+        value = decision + self.cfg.box_weight * spatial
+        logs.update(
+            loss=value.detach(),
+            decision_loss=decision.detach(),
+            box_loss=spatial.detach(),
+            box_supervised=decision.new_tensor(float(predictions is not None)),
+        )
+        return base.LossOutput(value, logs)
+
+
+def regions(pred: torch.Tensor) -> torch.Tensor:
+    """Returns normalized corners and objectness probabilities."""
+    return torch.cat((pred[:, :4], pred[:, 4:].sigmoid()), dim=1)

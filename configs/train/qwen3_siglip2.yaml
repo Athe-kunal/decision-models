@@ -1,0 +1,31 @@
+# Qwen3 with a trainable SigLIP 2 tower. Use DDP for mixed rows.
+model:
+  id: Qwen/Qwen3-0.6B
+  finetune: lora
+  lora_rank: 16
+objective:
+  anchors: [mass, out, pos]
+  lam: 1.0
+vision:
+  id: google/siglip2-base-patch16-384
+  revision: f775b65a79762255128c981547af89addcfe0f88
+  pretrained: false
+  lr: 0.0003
+  box_weight: 1.0
+  queries: 16
+data:
+  source: ${oc.env:LLM_JEV_DATA,data}/splits/vision_mixed_grounded
+  max_tokens: 16384
+  eval_per: 100
+  gen_per: 20             # rows per dataset also answered in text mode
+optim:
+  lr: 1.0e-4
+  weight_decay: 0.01
+  batch_size: 32
+  warmup_steps: 100
+  min_lr_ratio: 0.1
+  max_grad_norm: 1.0
+run:
+  out: runs/qwen3_siglip2
+  epochs: 1
+  mixed_precision: bf16       # bf16 autocast, as the paper runs

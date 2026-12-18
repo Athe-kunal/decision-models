@@ -24,12 +24,11 @@ from torch import nn
 from decision_models import config
 from decision_models.data import prompts
 from decision_models.data import schema
-from decision_models.data.vision import open_image
-from decision_models.losses import boxes
 from decision_models.losses import option
 from decision_models.models import base
 from decision_models.models import flash_attention
 from decision_models.models.vision import Vision
+from decision_models.models.vision import regions
 
 if TYPE_CHECKING:
     from transformers import PreTrainedModel
@@ -437,6 +436,11 @@ class MaskedEncoder(base.DecisionModel):
         return cast(Scorer, super().unwrapped)
 
     @property
+    def vision(self) -> Vision | None:
+        """The optional image tower."""
+        return self.unwrapped.vision
+
+    @property
     def is_packed(self) -> bool:
         """Whether rows are scored in packs (FA2 varlen)."""
         return flash_attention.is_used(self.unwrapped.model)
@@ -452,16 +456,16 @@ class MaskedEncoder(base.DecisionModel):
     def num_tokens(self, example: schema.Example) -> int:
         """Prompt length including image patches without decoding pixels."""
         length = len(self.encode(example).input_ids)
-        tower = self.unwrapped.vision if example.image else None
+        tower = self.vision if example.image else None
         return length + (tower.tokens if tower else 0)
 
     def _pixels(self, ex: MaskEncoding) -> torch.Tensor | None:
         if ex.image is None:
             return None
-        tower = self.unwrapped.vision
+        tower = self.vision
         if tower is None:
             raise ValueError("Image rows require vision.id")
-        return tower.pixels(open_image(self.image_root, ex.image.path))
+        return tower.read(self.image_root, ex.image)
 
     @torch.no_grad()
     def score_encoded(
@@ -523,14 +527,14 @@ class MaskedEncoder(base.DecisionModel):
                 pixels=self._pixels(ex),
                 ground=-1,
             )
-        return scores, torch.cat((pred[:, :4], pred[:, 4:].sigmoid()), dim=1)
+        return scores, regions(pred)
 
     def loss(
         self, example: schema.Example, rng: random.Random
     ) -> base.LossOutput:
         """Decision loss on all rows and set loss on annotated images."""
         ex = self.encode(example, rng)
-        tower = self.unwrapped.vision
+        tower = self.vision
         target = ex.image.boxes if ex.image else None
         weight = tower.cfg.box_weight if tower else 0.0
         supervised = target is not None and weight > 0
@@ -542,22 +546,12 @@ class MaskedEncoder(base.DecisionModel):
         )
         s = output[0] if supervised else output
         decision = option.loss(s, ex.gold, self.loss_kind)
-        value = decision
         logs = {"accuracy": (s.argmax() == ex.gold).float()}
         if tower is not None:
-            spatial = decision.new_zeros(())
-            if supervised:
-                gold = torch.as_tensor(
-                    target, device=self.device, dtype=torch.float32
-                ).reshape(-1, 4)
-                spatial = boxes.loss(output[1], gold)
-                value = decision + weight * spatial
-            logs.update(
-                decision_loss=decision.detach(),
-                box_loss=spatial.detach(),
-                box_supervised=decision.new_tensor(float(supervised)),
+            return tower.objective(
+                decision, logs, ex.image, output[1] if supervised else None
             )
-        return base.LossOutput(value, {"loss": value.detach(), **logs})
+        return base.LossOutput(decision, {"loss": decision.detach(), **logs})
 
     def training_packs(
         self,
@@ -598,11 +592,7 @@ class MaskedEncoder(base.DecisionModel):
 
     def save(self, path: pathlib.Path, accelerator: Any) -> None:
         """The encoder weights and tokenizer (fp32, as trained)."""
-        if self.device.type == "cpu" and torch.distributed.is_initialized():
-            # Accelerate passes GPU IDs even for Gloo on MPS-capable hosts.
-            torch.distributed.barrier()
-        else:
-            accelerator.wait_for_everyone()
+        self.checkpoint_barrier(accelerator)
         if accelerator.is_main_process:
             accelerator.unwrap_model(self.network).model.save_pretrained(path)
             self.tokenizer.save_pretrained(path)

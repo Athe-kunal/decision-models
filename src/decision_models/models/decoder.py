@@ -25,6 +25,8 @@ from decision_models import config
 from decision_models.data import prompts
 from decision_models.data import schema
 from decision_models.models import base
+from decision_models.models.vision import Vision
+from decision_models.models.vision import regions
 
 if TYPE_CHECKING:
     from peft import PeftModel
@@ -238,6 +240,21 @@ def _select_cache(cache: Any, rows: torch.Tensor) -> Any:
     return new
 
 
+def _inputs(
+    model: Any,
+    ids: torch.Tensor,
+    mask: torch.Tensor,
+    prefix: torch.Tensor | None,
+) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
+    """Shares one image across trie branches and masks left padding."""
+    if prefix is None:
+        return {"input_ids": ids}, mask
+    tokens = model.get_input_embeddings()(ids)
+    patches = prefix.to(tokens.dtype).expand(len(ids), -1, -1)
+    mask = torch.cat((mask.new_ones(patches.shape[:2]), mask), dim=1)
+    return {"inputs_embeds": torch.cat((patches, tokens), dim=1)}, mask
+
+
 @torch.no_grad()
 def score_batch(
     model: nn.Module,
@@ -248,6 +265,7 @@ def score_batch(
     budget: int = 32768,
     max_rows: int = 64,
     return_mass: bool = False,
+    prefix: torch.Tensor | None = None,
 ) -> list[Any]:
     """S [K] for several prompts (with return_mass: (s, root legal mass)).
 
@@ -263,8 +281,10 @@ def score_batch(
         ids[i, n - len(p) :] = torch.tensor(p)
         mask[i, n - len(p) :] = 1
     ids, mask = ids.to(device), mask.to(device)  # [B, n]
+    inputs, mask = _inputs(model, ids, mask, prefix)
+    n = mask.size(1)
     out = model(
-        input_ids=ids,
+        **inputs,
         attention_mask=mask,
         position_ids=(mask.cumsum(-1) - 1).clamp(min=0),
         use_cache=True,
@@ -399,10 +419,13 @@ def batched_logits(
     keep: Sequence[int],
     device: torch.device | str,
     pad: int,
-) -> tuple[torch.Tensor, torch.Tensor]:
+    prefix: torch.Tensor | None = None,
+    ground: Vision | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
     """Logits at positions `keep` of the first sequence, and every last logit.
 
-    Sequences are left-padded. Returns [len(keep), V] and [S, V] in fp32.
+    Sequences are left-padded. Returns [len(keep), V] and [S, V] in fp32
+    plus optional [queries, 5] region predictions for the first sequence.
     """
     n = max(len(x) for x in seqs)
     ids = torch.full((len(seqs), n), pad, dtype=torch.long)
@@ -411,18 +434,32 @@ def batched_logits(
         ids[i, n - len(x) :] = torch.tensor(x)
         mask[i, n - len(x) :] = 1
     ids, mask = ids.to(device), mask.to(device)
-    positions = (mask.cumsum(-1) - 1).clamp(min=0)
+    inputs, mask = _inputs(model, ids, mask, prefix)
+    n = mask.size(1)
     at = torch.tensor(
         [n - len(seqs[0]) + p for p in keep] + [n - 1], device=device
     )
-    logits = model(
-        input_ids=ids,
+    kwargs: dict[str, Any] = dict(
+        **inputs,
         attention_mask=mask,
-        position_ids=positions,
+        position_ids=(mask.cumsum(-1) - 1).clamp(min=0),
         use_cache=False,
-        logits_to_keep=at,
-    ).logits.float()
-    return logits[0, :-1], logits[:, -1]
+    )
+    pred = None
+    if ground is None:
+        logits = model(**kwargs, logits_to_keep=at).logits
+    else:
+        # Read just the final Qwen3 layer. Row zero ends in the gold "]".
+        # LoRA layers live inside the same backbone.
+        lm = (
+            cast(Any, model).get_base_model()
+            if hasattr(model, "get_base_model")
+            else model
+        )
+        hidden = lm.model(**kwargs).last_hidden_state
+        logits = lm.lm_head(hidden[:, at])
+        pred = ground.predict(hidden[0, : ground.tokens], hidden[0, -1])
+    return logits[0, :-1].float(), logits[:, -1].float(), pred
 
 
 # ---------------------------------------------------------------------------
@@ -476,6 +513,38 @@ def add_lora(model: "PreTrainedModel", rank: int = 16) -> "PeftModel":
     )
 
 
+class VisualDecoder(nn.Module):
+    """Keeps the trainable tower, Qwen3 and region head in one DDP forward."""
+
+    def __init__(self, lm: Any, tower: Vision) -> None:
+        super().__init__()
+        self.lm = lm
+        self.vision = tower
+
+    def forward(
+        self,
+        ex: TrieEncoding,
+        pad: int,
+        reference: nn.Module | None,
+        pixels: torch.Tensor | None,
+        supervised: bool,
+    ) -> dict[str, torch.Tensor]:
+        """Shares the projected patches with the no-grad KL reference."""
+        from decision_models.losses import trie
+
+        prefix = self.vision(pixels) if pixels is not None else None
+        terms = trie.compute(
+            self.lm,
+            ex,
+            next(self.parameters()).device,
+            pad,
+            reference,
+            prefix,
+            self.vision if supervised else None,
+        )
+        return dict(terms.items())
+
+
 class TrieDecoder(base.DecisionModel):
     """A causal LM that answers by the option-number trie.
 
@@ -501,11 +570,30 @@ class TrieDecoder(base.DecisionModel):
         self.settings = settings
         self.objective = objective or config.TrieObjectiveConfig()
         self.reference = reference
+        self.image_root = pathlib.Path(".")
 
     @property
     def unwrapped(self) -> "PreTrainedModel | PeftModel":
-        """The causal LM (with its LoRA adapter when training LoRA)."""
-        return cast("PreTrainedModel | PeftModel", super().unwrapped)
+        """The language model, including any LoRA adapters."""
+        network = super().unwrapped
+        return cast(
+            "PreTrainedModel | PeftModel",
+            network.lm if isinstance(network, VisualDecoder) else network,
+        )
+
+    @property
+    def vision(self) -> Vision | None:
+        """The optional image tower."""
+        network = super().unwrapped
+        return network.vision if isinstance(network, VisualDecoder) else None
+
+    def _pixels(self, row: schema.Example) -> torch.Tensor | None:
+        if row.image is None:
+            return None
+        tower = self.vision
+        if tower is None:
+            raise ValueError("Image rows require vision.id")
+        return tower.read(self.image_root, row.image)
 
     @classmethod
     def for_training(
@@ -532,7 +620,18 @@ class TrieDecoder(base.DecisionModel):
             network.gradient_checkpointing_enable(
                 gradient_checkpointing_kwargs={"use_reentrant": False}
             )
-        return cls(network, tokenizer, device, settings, objective, reference)
+        result = cls(network, tokenizer, device, settings, objective, reference)
+        if cfg.vision.id:
+            if network.config.model_type != "qwen3":
+                raise ValueError("SigLIP decoder training requires Qwen3")
+            tower = Vision(cfg.vision, network.config.hidden_size)
+            if settings.gradient_checkpointing:
+                tower.tower.gradient_checkpointing_enable(
+                    gradient_checkpointing_kwargs={"use_reentrant": False}
+                )
+            result.network = VisualDecoder(network, tower)
+            result.image_root = pathlib.Path(cfg.data.source)
+        return result
 
     @classmethod
     def for_inference(
@@ -542,10 +641,10 @@ class TrieDecoder(base.DecisionModel):
         device: str | torch.device | None = None,
         merge: bool = True,
     ) -> "TrieDecoder":
-        """A model for scoring: `path`, with a LoRA `adapter` if given.
+        """Loads a run directory, or a model and optional LoRA adapter.
 
         Args:
-          path: Hub id or local path of the (base or merged) model.
+          path: Run directory, Hub id or local model directory.
           adapter: A saved LoRA adapter on top of `path`.
           device: Where to put it (default: base.default_device()).
           merge: Merge the adapter into the weights.
@@ -557,6 +656,17 @@ class TrieDecoder(base.DecisionModel):
         import peft
         import transformers
 
+        run = pathlib.Path(path)
+        if (
+            (run / "config.yaml").is_file()
+            and adapter is None
+            and not (run / "config.json").exists()
+        ):
+            cfg = config.load(config.DecoderTrainConfig, run / "config.yaml")
+            if cfg.model.finetune == "lora":
+                path, adapter = cfg.model.id, str(run / "adapter")
+            else:
+                path = str(run / "model")
         marker = pathlib.Path(path) / MERGED_MARKER
         if adapter is not None and marker.exists():
             raise ValueError(
@@ -571,7 +681,19 @@ class TrieDecoder(base.DecisionModel):
             if merge:
                 network = network.merge_and_unload()
         settings = config.DecoderModelConfig(id=path)
-        return cls(network.eval(), tokenizer, device, settings)
+        result = cls(network.eval(), tokenizer, device, settings)
+        checkpoint = pathlib.Path(adapter or path)
+        if (checkpoint / "vision").is_dir():
+            folder = checkpoint.parent
+            if folder.name == "checkpoints":
+                folder = folder.parent
+            cfg = config.load(config.DecoderTrainConfig, folder / "config.yaml")
+            tower = Vision(
+                cfg.vision, network.config.hidden_size, checkpoint / "vision"
+            )
+            result.network = VisualDecoder(network, tower.to(device)).eval()
+            result.image_root = pathlib.Path(cfg.data.source)
+        return result
 
     @property
     def checkpoint_name(self) -> str:
@@ -586,7 +708,12 @@ class TrieDecoder(base.DecisionModel):
 
     def num_tokens(self, example: schema.Example) -> int:
         """Prompt + gold suffix tokens."""
-        return len(self.encode(example).input_ids)
+        length = len(self.encode(example).input_ids)
+        if example.image is None:
+            return length
+        if self.vision is None:
+            raise ValueError("Image rows require vision.id")
+        return length + self.vision.tokens
 
     def score(self, examples: Sequence[schema.Example]) -> list[torch.Tensor]:
         """S [K] per example, in length-sorted padded batches."""
@@ -612,7 +739,18 @@ class TrieDecoder(base.DecisionModel):
         budget, rows = self.settings.batch_tokens, self.settings.batch_rows
         progress = base.Progress(len(examples))
         with autocast, torch.no_grad():
-            for batch in length_batches(list(map(len, prompts_)), budget, rows):
+            text = []
+            for i, example in enumerate(examples):
+                if example.image is None:
+                    text.append(i)
+                    continue
+                scores, mass, _ = self._image_scores(example, prompts_[i])
+                out[i] = (scores.cpu(), float(mass))
+                progress.update(1)
+            for indices in length_batches(
+                [len(prompts_[i]) for i in text], budget, rows
+            ):
+                batch = [text[i] for i in indices]
                 scored = score_batch(
                     model,
                     [prompts_[i] for i in batch],
@@ -627,6 +765,53 @@ class TrieDecoder(base.DecisionModel):
                     out[i] = (s.cpu(), float(mass))
                 progress.update(len(batch))
         return out
+
+    def _image_scores(
+        self, row: schema.Example, prompt: list[int]
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Prefills the visual prompt once for all candidate paths."""
+        pixels = self._pixels(row)
+        tower = self.vision
+        if tower is None or pixels is None:
+            raise ValueError("Expected an image and a SigLIP checkpoint")
+        prefix = tower(pixels)
+        scores, mass = score_batch(
+            self.unwrapped,
+            [prompt],
+            self.tokenizer,
+            [len(row.options)],
+            self.device,
+            self.settings.batch_tokens,
+            self.settings.batch_rows,
+            return_mass=True,
+            prefix=prefix,
+        )[0]
+        return scores, mass, prefix
+
+    @torch.no_grad()
+    def predict_boxes(
+        self, example: schema.Example
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Grounds the predicted suffix without reading the answer label."""
+        prompt = prompt_ids(example, self.tokenizer)
+        with torch.autocast(
+            self.device.type,
+            dtype=torch.bfloat16,
+            enabled=next(self.unwrapped.parameters()).dtype == torch.float32,
+        ):
+            scores, _, prefix = self._image_scores(example, prompt)
+            paths, _ = candidates(self.tokenizer, len(example.options))
+            _, _, pred = batched_logits(
+                self.unwrapped,
+                [prompt + paths[int(scores.argmax())]],
+                [],
+                self.device,
+                self.tokenizer.pad_token_id,
+                prefix,
+                self.vision,
+            )
+        assert pred is not None
+        return scores, regions(pred)
 
     @torch.no_grad()
     def generate_answer(
@@ -646,8 +831,19 @@ class TrieDecoder(base.DecisionModel):
         stop = [tok.convert_tokens_to_ids("<|im_end|>"), tok.eos_token_id]
         # Causal LMs generate (GenerationMixin); PreTrainedModel does not.
         lm = cast("GenerativePreTrainedModel", self.unwrapped)
+        ids_in = torch.tensor([prompt], device=self.device)
+        pixels = self._pixels(example)
+        prefix = (
+            self.vision(pixels)
+            if pixels is not None and self.vision is not None
+            else None
+        )
+        inputs, mask = _inputs(lm, ids_in, torch.ones_like(ids_in), prefix)
+        # With embeddings only, generate returns just the new token IDs.
+        start = len(prompt) if prefix is None else 0
         ids = lm.generate(
-            torch.tensor([prompt], device=self.device),
+            **inputs,
+            attention_mask=mask,
             max_new_tokens=longest,
             do_sample=False,
             eos_token_id=[t for t in stop if t is not None],
@@ -655,7 +851,7 @@ class TrieDecoder(base.DecisionModel):
             tokenizer=tok,
             pad_token_id=tok.pad_token_id,
             use_cache=True,
-        )[0, len(prompt) :].tolist()
+        )[0, start:].tolist()
         text = tok.decode([t for t in ids if t not in stop])
         match = re.match(r"(\d+)\]", text)
         if match and 1 <= int(match.group(1)) <= k:
@@ -665,46 +861,60 @@ class TrieDecoder(base.DecisionModel):
     def loss(
         self, example: schema.Example, rng: random.Random
     ) -> base.LossOutput:
-        """L_tree + lam * (chosen anchors); logs all four terms."""
+        """Tree and KL losses plus optional matched evidence boxes."""
         from decision_models.losses import trie
 
-        terms = trie.compute(
-            self.network,
-            self.encode(example, rng),
-            self.device,
-            self.tokenizer.pad_token_id,
-            self.reference,
-        )
+        ex = self.encode(example, rng)
+        pad = self.tokenizer.pad_token_id
+        tower = self.vision
+        pixels = self._pixels(example)
+        if tower is not None:
+            supervised = bool(
+                tower.cfg.box_weight
+                and example.image
+                and example.image.boxes is not None
+            )
+            terms = self.network(ex, pad, self.reference, pixels, supervised)
+        else:
+            terms = trie.compute(
+                self.network, ex, self.device, pad, self.reference
+            )
         total = terms["tree"] + self.objective.lam * sum(
             (terms[k] for k in self.objective.anchors),
             start=torch.zeros((), device=self.device),
         )
-        return base.LossOutput(total, {k: v.detach() for k, v in terms.items()})
+        pred = terms.pop("boxes", None) if tower is not None else None
+        logs = {k: v.detach() for k, v in terms.items()}
+        if tower is not None:
+            return tower.objective(total, logs, example.image, pred)
+        return base.LossOutput(total, logs)
 
     def save(self, path: pathlib.Path, accelerator: Any) -> None:
         """The LoRA adapter, or (full fine-tuning) a bf16 model + tokenizer."""
+        tower = self.vision
+        if tower is not None and accelerator.is_main_process:
+            tower.save(path / "vision")
+        network = self.unwrapped
         if self.settings.finetune == "lora":
             from torch.distributed.tensor import DTensor
 
-            network = accelerator.unwrap_model(self.network)
             state = {
                 k: (v.full_tensor() if isinstance(v, DTensor) else v).cpu()
                 for k, v in network.state_dict().items()
                 if "lora_" in k
             }
             network.save_pretrained(
-                path,
+                str(path),
                 state_dict=state,
                 is_main_process=accelerator.is_main_process,
             )
             return
-        accelerator.wait_for_everyone()
+        self.checkpoint_barrier(accelerator)
         if accelerator.is_main_process:
-            network = accelerator.unwrap_model(self.network)
             # A bf16 copy: casting the model would round its fp32 weights.
             state = {
                 k: v.detach().to(torch.bfloat16)
                 for k, v in network.state_dict().items()
             }
-            network.save_pretrained(path, state_dict=state)
+            network.save_pretrained(str(path), state_dict=state)
             self.tokenizer.save_pretrained(path)
