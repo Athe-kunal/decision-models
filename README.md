@@ -135,7 +135,6 @@ Every command takes `--config file.yaml` plus `key=value` overrides, checked aga
 
 ## Docs
 
-- [Vision data and SigLIP 2 training](docs/vision.md) for mixed decisions and box supervision
 - [Data](docs/data.md): build the mix, load it, bring your own data
 - [Training](docs/training.md): encoder recipes, decoder (LoRA / full), evaluation
 - [Inference](docs/inference.md): predict, local server, SGLang, LoRA merge

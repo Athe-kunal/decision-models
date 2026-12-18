@@ -5,7 +5,6 @@ import pytest
 
 from analysis import config as analysis_config
 from decision_models import config
-from decision_models.data.vision import build as vision_build
 
 CONFIGS = pathlib.Path(__file__).parents[1] / "configs"
 SCHEMAS = {
@@ -22,8 +21,6 @@ REQUIRED = ["model.kind=encoder", "model.path=runs/x", "out=runs/x"]
 
 def _schema(path: pathlib.Path) -> type:
     rel = path.relative_to(CONFIGS).as_posix()
-    if rel.startswith("data/vision_"):
-        return vision_build.Build
     if rel.startswith("train/"):
         return (
             config.EncoderTrainConfig

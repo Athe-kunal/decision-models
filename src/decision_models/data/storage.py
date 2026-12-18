@@ -47,18 +47,9 @@ def to_dataset(
     features = FEATURES.copy()
     if with_overlap_text:
         features["overlap_text"] = [datasets.Value("string")]
-    rows = [e.to_row(with_overlap_text) for e in examples]
-    # Arrow infers columns from the first row. It may be text-only.
-    if any("image" in row for row in rows):
-        features["image"] = {
-            "path": datasets.Value("string"),
-            "boxes": [[datasets.Value("float64")]],
-            "evidence": datasets.Value("string"),
-            "context": datasets.Value("string"),
-        }
-        for row in rows:
-            row.setdefault("image", None)
-    return datasets.Dataset.from_list(rows, features=features)
+    return datasets.Dataset.from_list(
+        [e.to_row(with_overlap_text) for e in examples], features=features
+    )
 
 
 def save(dataset: datasets.Dataset, path: str | pathlib.Path) -> None:

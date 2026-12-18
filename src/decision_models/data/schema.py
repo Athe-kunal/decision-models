@@ -24,7 +24,6 @@ _EXAMPLE_KEYS = frozenset(
         "subset",
         "meta",
         "overlap_text",
-        "image",
     }
 )
 _REQUIRED_KEYS = frozenset(
@@ -60,48 +59,6 @@ def overlaps_any(
     return any(s.overlaps(part, start, end) for s in spans)
 
 
-Box = tuple[float, float, float, float]
-
-
-@dataclasses.dataclass(frozen=True)
-class ImageRef:
-    """A lazy image reference with optional gold-only spatial evidence.
-
-    Attributes:
-      path: Image path relative to the split directory.
-      boxes: Normalized xyxy targets. None means unlabelled, () means negative.
-      evidence: Origin of the box annotations.
-      context: Gold-independent object references, e.g. VCR proposals.
-    """
-
-    path: str
-    boxes: tuple[Box, ...] | None = None
-    evidence: str = "missing"
-    context: Mapping[str, Any] = dataclasses.field(
-        default_factory=dict, hash=False
-    )
-
-    def __post_init__(self) -> None:
-        """Rejects empty paths and invalid normalized rectangles."""
-        if not self.path:
-            raise ValueError("Missing image path")
-        for x, y, u, v in self.boxes or ():
-            if not (0 <= x < u <= 1 and 0 <= y < v <= 1):
-                raise ValueError("Invalid normalized xyxy box")
-
-    @classmethod
-    def from_row(cls, data: Mapping[str, Any]) -> "ImageRef":
-        """Restores immutable box coordinates from a Parquet struct."""
-        boxes = data["boxes"]
-        context = data.get("context", {})
-        return cls(
-            data["path"],
-            None if boxes is None else tuple(tuple(b) for b in boxes),
-            data["evidence"],
-            json.loads(context) if isinstance(context, str) else context,
-        )
-
-
 @dataclasses.dataclass(frozen=True)
 class Example:
     """One decision: input parts, a question, ordered options and the gold.
@@ -115,7 +72,6 @@ class Example:
       spans: Evidence in `parts` for the gold option; may be empty.
       group: Leakage unit (document, story, ...); one group stays in one split.
       subset: Key to stratify by.
-      image: Optional image alongside any text parts and evidence spans.
       meta: Extra JSON-serializable provenance.
       overlap_text: Texts to check against benchmarks, when they differ from
         parts + question + options. A build working column, not in saved rows.
@@ -136,7 +92,6 @@ class Example:
     overlap_text: tuple[str, ...] | None = dataclasses.field(
         default=None, repr=False, compare=False
     )
-    image: ImageRef | None = None
 
     def __post_init__(self) -> None:
         """Checks the invariants; raises ValueError on a violation."""
@@ -203,13 +158,6 @@ class Example:
             "subset": self.subset,
             "meta": json.dumps(dict(self.meta), ensure_ascii=False),
         }
-        if self.image is not None:
-            row["image"] = {
-                "path": self.image.path,
-                "boxes": self.image.boxes,
-                "evidence": self.image.evidence,
-                "context": json.dumps(dict(self.image.context)),
-            }
         if with_overlap_text:
             row["overlap_text"] = list(self.overlap_text or ())
         return row
@@ -233,14 +181,6 @@ class Example:
                 f"{data['id']}: unknown keys {sorted(unknown)}; rows in "
                 "the old labels/label format must be rebuilt"
             )
-        meta = json.loads(data.get("meta") or "{}")
-        image = data.get("image")
-        # The first vision builder stored these fields in metadata.
-        legacy = {"image", "boxes", "evidence"}
-        if "image" not in data and legacy | {"record", "offset"} <= meta.keys():
-            image = {k: meta.pop(k) for k in legacy}
-            image["context"] = meta.pop("context", {})
-            image["path"] = image.pop("image")
         return cls(
             id=data["id"],
             source=data["source"],
@@ -254,8 +194,7 @@ class Example:
             ),
             group=data.get("group", ""),
             subset=data.get("subset", ""),
-            meta=meta,
-            image=ImageRef.from_row(image) if image is not None else None,
+            meta=json.loads(data.get("meta") or "{}"),
             overlap_text=tuple(data["overlap_text"])
             if data.get("overlap_text")
             else None,

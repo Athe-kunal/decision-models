@@ -13,7 +13,6 @@ import SpanPipeline from "./sections/SpanPipeline.jsx";
 import EncoderLoss from "./sections/EncoderLoss.jsx";
 import Encoder from "./sections/Encoder.jsx";
 import EncoderSize from "./sections/EncoderSize.jsx";
-import Vision from "./sections/Vision.jsx";
 
 // Sections in reading order; later ones are added as the walkthrough grows.
 const SECTIONS = [
@@ -29,7 +28,6 @@ const SECTIONS = [
   { n: 8, title: "Encoder loss", id: "encoder-loss", ready: true },
   { n: 9, title: "Encoder", id: "encoder", ready: true },
   { n: 10, title: "Encoder size", id: "encoder-size", ready: true },
-  { n: 11, title: "Visual evidence", id: "vision", ready: true },
   // { n: 10, title: "Try it", id: "try", ready: !import.meta.env.PROD },
 ];
 
@@ -64,7 +62,6 @@ export default function App() {
       <EncoderLoss />
       <Encoder />
       <EncoderSize />
-      <Vision />
       {/* {!import.meta.env.PROD && <TryIt />} */}
     </div>
   );

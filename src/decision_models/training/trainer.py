@@ -114,20 +114,12 @@ class Trainer:
         raw_config: DictConfig,
     ) -> None:
         from accelerate import Accelerator
-        from accelerate.utils import DistributedDataParallelKwargs
         from accelerate.utils import set_seed
 
         self.data, self.optim, self.run = data, optim, run
         self.out = pathlib.Path(run.out)
         self.out.mkdir(parents=True, exist_ok=True)
-        # Text-only rows skip the tower, unlabelled images skip the box head.
-        mixed = bool(raw_config.get("vision", {}).get("id"))
         self.accelerator = Accelerator(
-            kwargs_handlers=[
-                DistributedDataParallelKwargs(find_unused_parameters=True)
-            ]
-            if mixed
-            else [],
             mixed_precision=run.mixed_precision,
             log_with="tensorboard",
             project_dir=self.out,
@@ -242,27 +234,8 @@ class Trainer:
             sum(p.numel() for p in params),
             params[0].dtype,
         )
-        groups: list[dict[str, Any]] = [{"params": params}]
-        tower = getattr(model.unwrapped, "vision", None)
-        if tower is not None:
-            visual = set(tower.parameters())
-            groups = [
-                {"params": [p for p in params if p not in visual]},
-                {
-                    "params": [p for p in params if p in visual],
-                    "lr": tower.cfg.lr,
-                },
-            ]
-            if tower.cfg.box_weight and not any(
-                (ref := train[i].image) is not None and ref.boxes is not None
-                for i in rows
-            ):
-                raise ValueError(
-                    "No box labels in training rows. Set vision.box_weight=0 "
-                    "for decision-only training."
-                )
         optimizer = torch.optim.AdamW(
-            groups,
+            params,
             lr=optim.lr,
             betas=(optim.betas[0], optim.betas[1]),
             eps=optim.eps,
