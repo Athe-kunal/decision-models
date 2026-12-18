@@ -1,4 +1,4 @@
-out: data/splits/vision_starter
+out: ${oc.env:LLM_JEV_DATA,data}/splits/vision_starter
 train_rows: 10000
 require_boxes: false
 sources:

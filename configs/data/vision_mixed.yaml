@@ -1,4 +1,4 @@
-out: data/splits/vision_mixed
+out: ${oc.env:LLM_JEV_DATA,data}/splits/vision_mixed
 train_rows: 10000
 require_boxes: false
 sources:
@@ -8,4 +8,4 @@ sources:
   text:
     weight: 50
     adapter: text
-    path: data/splits/reason_long_nimble
+    path: ${oc.env:LLM_JEV_DATA,data}/splits/reason_long_nimble

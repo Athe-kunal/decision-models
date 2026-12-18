@@ -66,6 +66,7 @@ def _records(source: Source) -> Iterable[adapters.Row]:
             split="train",
             revision=source.revision,
             streaming=True,
+            cache_dir=download.dataset_cache("datasets"),
         )
     else:
         with Path(source.path).open(encoding="utf-8") as stream:

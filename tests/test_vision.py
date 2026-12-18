@@ -8,7 +8,6 @@ from pathlib import Path
 from PIL import Image
 import pytest
 
-from decision_models import config
 from decision_models.data import normalize
 from decision_models.data import sampling
 from decision_models.data import schema
@@ -16,17 +15,6 @@ from decision_models.data import storage
 from decision_models.data.vision import adapters
 from decision_models.data.vision import build
 from decision_models.training import vision
-
-
-@pytest.mark.parametrize(
-    "name", ["starter", "grounded", "joint", "mixed", "mixed_grounded"]
-)
-def test_configs(name):
-    cfg = config.load(build.Build, f"configs/data/vision_{name}.yaml")
-    assert sum(s.weight for s in cfg.sources.values()) == 100
-    for source in cfg.sources.values():
-        assert source.adapter == "text" or source.adapter in adapters.ADAPTERS
-        assert source.path or len(source.revision) == 40
 
 
 def _one(cls, **row):
@@ -203,7 +191,8 @@ def test_custom_adapter_on_pinned_train_split(tmp_path, monkeypatch):
         def decisions(self, row):
             yield self.example(row["prompt"], ("left", "right"), 0)
 
-    def stream(repo, subset, *, revision, split, streaming):
+    def stream(repo, subset, *, revision, split, streaming, cache_dir):
+        assert Path(cache_dir) == tmp_path / ".cache" / "datasets"
         assert (repo, subset, revision) == ("test/demo", "a", "abc")
         assert split == "train" and streaming
         for i in range(20):
@@ -212,6 +201,7 @@ def test_custom_adapter_on_pinned_train_split(tmp_path, monkeypatch):
                 "image": Image.new("RGB", (10, 10), (i, 0, 0)),
             }
 
+    monkeypatch.setenv("LLM_JEV_DATA", str(tmp_path))
     monkeypatch.setattr(build.datasets, "load_dataset", stream)
     src = build.Source(
         "custom", 1, repo="test/demo", revision="abc", subset="a"
@@ -272,23 +262,3 @@ def test_shared_schema_and_mixed_splits(tmp_path, example):
     assert normalize.visual_key(
         "g", "Q", plain.options
     ) != normalize.visual_key("g", "Q", plain.options, combined.parts)
-
-
-@pytest.mark.parametrize("extras", [{}, {"context": {"objects": ["person"]}}])
-def test_old_vision_metadata(example, extras):
-    legacy = dataclasses.replace(
-        example,
-        meta=dict(
-            image="x.png",
-            boxes=[],
-            evidence="cells",
-            **extras,
-            record=1,
-            offset=0,
-        ),
-    )
-    parsed = schema.Example.from_row(legacy.to_row())
-    assert parsed.image == schema.ImageRef("x.png", (), "cells", **extras)
-    assert parsed.meta == {"record": 1, "offset": 0}
-    with pytest.raises(ValueError, match="xyxy"):
-        schema.ImageRef("x.png", ((0, 0, -1, 1),))

@@ -16,7 +16,7 @@ format:
   yes_token: " yes"
   no_token: " no"
 data:
-  source: data/splits/vision_mixed_grounded
+  source: ${oc.env:LLM_JEV_DATA,data}/splits/vision_mixed_grounded
   max_tokens: 32768
 optim:
   loss: sigmoid_norm

@@ -1,4 +1,4 @@
-out: data/splits/vision_joint
+out: ${oc.env:LLM_JEV_DATA,data}/splits/vision_joint
 train_rows: 100000
 require_boxes: false
 sources:
@@ -13,18 +13,18 @@ sources:
   sem_tab_facts:
     weight: 15
     adapter: prepared
-    path: data/vision/sem_tab_facts/train.jsonl
+    path: ${oc.env:LLM_JEV_DATA,data}/vision/sem_tab_facts/train.jsonl
   geo:
     weight: 5
     adapter: geo
-    path: data/vision/geo/train/metadata.jsonl
+    path: ${oc.env:LLM_JEV_DATA,data}/vision/geo/train/metadata.jsonl
   visual7w:
     weight: 15
     adapter: visual_cot
-    path: data/vision/visual_cot/metadata/visual7w_cot_train.jsonl
-    images: data/vision/visual_cot/images/visual7w
+    path: ${oc.env:LLM_JEV_DATA,data}/vision/visual_cot/metadata/visual7w_cot_train.jsonl
+    images: ${oc.env:LLM_JEV_DATA,data}/vision/visual_cot/images/visual7w
   vsr:
     weight: 2
     adapter: visual_cot
-    path: data/vision/visual_cot/metadata/vsr_cot_train.jsonl
-    images: data/vision/visual_cot/images/vsr
+    path: ${oc.env:LLM_JEV_DATA,data}/vision/visual_cot/metadata/vsr_cot_train.jsonl
+    images: ${oc.env:LLM_JEV_DATA,data}/vision/visual_cot/images/vsr

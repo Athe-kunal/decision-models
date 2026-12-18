@@ -347,6 +347,12 @@ def benchmark_path(name: str, filename: str) -> pathlib.Path:
     return local_path(f"benchmarks/{name}", filename)
 
 
+def dataset_cache(name: str) -> str | None:
+    """Relocates dataset downloads while preserving Hub defaults otherwise."""
+    root = os.environ.get("LLM_JEV_DATA")
+    return str(pathlib.Path(root) / ".cache" / name) if root else None
+
+
 def data_home() -> pathlib.Path:
     """The folder of the datasets that are not in the Hugging Face cache."""
     if override := os.environ.get("LLM_JEV_DATA"):
@@ -386,6 +392,7 @@ def _snapshot(name: str) -> pathlib.Path:
             snapshot_download(
                 repo_id=source["repo"],
                 repo_type="dataset",
+                cache_dir=dataset_cache("hub"),
                 revision=source["revision"],
                 allow_patterns=source["files"],
                 local_files_only=local_files_only,

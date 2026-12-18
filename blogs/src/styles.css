@@ -892,3 +892,29 @@ a.sec { text-decoration: none; }
 .encl-norm { max-width: 760px; margin: 10px auto 4px; }
 .encl-norm td { text-align: center; font-family: inherit; }
 .encl-common .encl-cap { text-align: center; }
+
+/* The branches are alternative models for the same image. */
+.vision-flow { margin: 18px 0; text-align: center; }
+.vision-flow small { display: block; color: var(--muted); font-size: 14px; }
+.vision-end { display: flex; align-items: center; justify-content: center; gap: 20px; text-align: left; }
+.vision-end svg { flex: none; }
+.vision-fork { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.vision-fork::before, .vision-fork::after {
+  content: ""; grid-column: 1 / -1; justify-self: center; width: 51%; height: 16px;
+  border: 2px solid var(--c1); border-bottom: 0; border-radius: 10px 10px 0 0;
+}
+.vision-fork::after { transform: rotate(180deg); }
+.vision-lane { background: var(--surface); border-radius: 14px; padding: 18px 10px; font-size: 15px; }
+.vision-lane strong { color: var(--lane); font: 600 20px var(--display); }
+.vision-lane:last-child { outline: 1px dashed var(--lane); outline-offset: -1px; }
+.vision-seq { margin-top: 12px; }
+.vision-seq span, .vision-seq code { display: inline-block; font: 13px var(--mono); padding: 5px; background: var(--raised); }
+.vision-seq span { color: var(--c1); margin-right: 6px; }
+.vision-seq code { display: block; margin-top: 5px; color: var(--lane); }
+.vision-down { width: 1px; height: 19px; background: var(--lane); margin: 10px auto; position: relative; }
+.vision-down::after { content: ""; position: absolute; bottom: 0; left: -3px; width: 6px; height: 6px; border: solid var(--lane); border-width: 0 1px 1px 0; transform: rotate(45deg); }
+@media (max-width: 700px) {
+  .vision-fork { grid-template-columns: 1fr; margin: 16px 0; }
+  .vision-fork::before, .vision-fork::after { display: none; }
+  .vision-end { gap: 10px; }
+}

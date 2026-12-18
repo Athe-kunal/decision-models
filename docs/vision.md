@@ -1,11 +1,27 @@
 # Vision decisions
 
-Build image decisions for the shared trainer with Python 3.11+ and the
-project dependencies. Start with the Hub-only mix.
+UltraBERT supports joint training in this PR. Qwen3 is the planned
+decoder target. The [blog walkthrough](../blogs/src/sections/Vision.jsx)
+shows how the visual prefix would feed its answer trie. The current
+Qwen3 trainer reads text only.
+
+## Set the data directory once
+
+With Python 3.11+ and the project dependencies, export the existing
+data root before building or training. Add it to your shell profile to
+keep it across sessions. Start with the Hub-only mix.
 
 ```sh
+export LLM_JEV_DATA=/mnt/datasets/decisions
 decision-models-build-vision --config configs/data/vision_starter.yaml
 ```
+
+This puts local inputs under `$LLM_JEV_DATA/vision`, dataset caches under
+`$LLM_JEV_DATA/.cache` and splits under `$LLM_JEV_DATA/splits`. The text
+build and SigLIP training recipe use the same root. Model downloads keep
+their Hugging Face settings. Without the variable, recipe paths use
+`data/` and download caches keep their defaults. Local datasets still
+need staging. Explicit CLI paths take precedence.
 
 | Recipe under configs/data | Target | Inputs |
 |---|---:|---|
@@ -33,7 +49,7 @@ at another directory containing train.parquet and eval.parquet.
 
 ```sh
 decision-models-build-vision --config configs/data/vision_mixed.yaml \
-  sources.text.path=data/splits/reason_long_nimble
+  sources.text.path=/datasets/my-text-splits
 ```
 
 Each text folder contributes one weighted training pool. Its original source
@@ -51,18 +67,18 @@ fields alongside the image, options, gold and boxes.
 ## Prepare local sources
 
 The Hub adapters stream training splits pinned in [download.py](../src/decision_models/data/sources/download.py). For grounded and joint
-builds, stage these files first. Paths are relative to the working directory.
+builds, stage these files first. Substitute `data` if the variable is unset.
 
 * [Visual-CoT](https://huggingface.co/datasets/deepcs233/Visual-CoT/tree/main/metadata)
   supplies visual7w_cot_train.jsonl and vsr_cot_train.jsonl. Put these under
-  data/vision/visual_cot/metadata and extract the corresponding images.
+  $LLM_JEV_DATA/vision/visual_cot/metadata and extract the corresponding images.
   Set each images directory to the root for the record's image field.
 * [GeoEvidence](https://huggingface.co/datasets/ronniejiangC/GeoEvidence-6K)
-  needs train/metadata.jsonl and train/plain under data/vision/geo.
+  needs train/metadata.jsonl and train/plain under $LLM_JEV_DATA/vision/geo.
   Only use the plain view. The other views mark or crop to the answer.
 * The joint recipe expects a **prepared** export of
   [SEM-TAB-FACTS](https://sites.google.com/view/sem-tab-facts) under
-  data/vision/sem_tab_facts/train.jsonl. Render the training tables externally
+  $LLM_JEV_DATA/vision/sem_tab_facts/train.jsonl. Render the training tables externally
   without highlighting cells and export relevant cell rectangles using the
   schema below. This builder does not parse the original XML.
 
@@ -135,10 +151,12 @@ The existing trainer reads train.parquet and eval.parquet via data.source.
 Option shuffles preserve the image and evidence for the correct answer.
 
 ```python
+import os
+
 from decision_models.data import storage
 from decision_models.training import vision
 
-root = "data/splits/vision_joint"
+root = os.path.join(os.getenv("LLM_JEV_DATA", "data"), "splits/vision_joint")
 row = storage.load_examples(root, "train")[0]
 pixels = vision.load(row, root)  # None for a text-only row
 if row.image is not None:

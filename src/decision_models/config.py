@@ -706,7 +706,7 @@ def load(
 
 def save(cfg: DictConfig, path: str | pathlib.Path) -> None:
     """Writes a loaded config as YAML."""
-    OmegaConf.save(cfg, path)
+    OmegaConf.save(cfg, path, resolve=True)
 
 
 def from_command_line(
