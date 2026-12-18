@@ -24,9 +24,12 @@ from torch import nn
 from decision_models import config
 from decision_models.data import prompts
 from decision_models.data import schema
+from decision_models.data.vision import open_image
+from decision_models.losses import boxes
 from decision_models.losses import option
 from decision_models.models import base
 from decision_models.models import flash_attention
+from decision_models.models.vision import Vision
 
 if TYPE_CHECKING:
     from transformers import PreTrainedModel
@@ -43,12 +46,14 @@ class MaskEncoding:
       masks: masks[k] is the position of the mask of shown option k.
       gold: Index of the gold option among the shown options.
       order: order[k] is the release index of shown option k.
+      image: Optional reference. Pixels are loaded just before the forward.
     """
 
     input_ids: list[int]
     masks: list[int]
     gold: int
     order: list[int]
+    image: schema.ImageRef | None = None
 
     @property
     def n_options(self) -> int:
@@ -123,7 +128,7 @@ def encode_order(
             f"(template {fmt.template!r})"
         )
     return MaskEncoding(
-        ids, masks, list(order).index(example.gold), list(order)
+        ids, masks, list(order).index(example.gold), list(order), example.image
     )
 
 
@@ -220,11 +225,20 @@ class Scorer(nn.Module):
         self.model = model
         self.yes = yes
         self.no = no
+        self.vision: Vision | None = None
 
     def hidden_states(
         self, input_ids: torch.Tensor, **model_kwargs: Any
     ) -> torch.Tensor:
         """Final hidden states [N, d] of a single (packed) sequence [1, N]."""
+        pixels = model_kwargs.pop("pixels", None)
+        if pixels is not None:
+            if self.vision is None:
+                raise ValueError("Image rows require vision.id")
+            tokens = self.model.get_input_embeddings()(input_ids)
+            patches = self.vision(pixels).to(tokens.dtype)
+            model_kwargs["inputs_embeds"] = torch.cat([patches, tokens], dim=1)
+            return self.model.model(**model_kwargs).last_hidden_state[0]
         out = self.model.model(input_ids=input_ids, **model_kwargs)
         return out.last_hidden_state[0]
 
@@ -235,14 +249,32 @@ class Scorer(nn.Module):
         return s if self.no is None else s - logits[:, self.no]
 
     def forward(
-        self, input_ids: torch.Tensor, masks: torch.Tensor, **model_kwargs: Any
-    ) -> torch.Tensor:
-        """input_ids [1, N], masks [K] -> s [K] in fp32.
+        self,
+        input_ids: torch.Tensor,
+        masks: torch.Tensor,
+        *,
+        ground: int | None = None,
+        **model_kwargs: Any,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+        """Scores K masks and optionally predicts boxes for one option.
+
+        Pass ground=-1 to explain the prediction or a shuffled gold index
+        during training. Without ground this returns only the scores.
 
         `model_kwargs` reach the attention function (position_ids,
         cu_seqlens, max_seqlen for packed rows, see flash_attention).
         """
-        return self.scores(self.hidden_states(input_ids, **model_kwargs)[masks])
+        hidden = self.hidden_states(input_ids, **model_kwargs)
+        prefix = hidden.size(0) - input_ids.size(1)
+        answers = hidden[masks + prefix]
+        scores = self.scores(answers)
+        if ground is None:
+            return scores
+        if self.vision is None or not prefix:
+            raise ValueError("Grounding requires an image")
+        # Only the auxiliary head receives a gold option during training.
+        index = scores.argmax() if ground == -1 else ground
+        return scores, self.vision.predict(hidden[:prefix], answers[index])
 
 
 def load_mlm(
@@ -308,6 +340,7 @@ class MaskedEncoder(base.DecisionModel):
         self.loss_kind = loss_kind
         self.pack_tokens = pack_tokens
         self.pack_train = pack_train
+        self.image_root = pathlib.Path(".")
 
     @classmethod
     def build(
@@ -317,6 +350,9 @@ class MaskedEncoder(base.DecisionModel):
         device: str | torch.device,
         dtype: torch.dtype = torch.float32,
         loss_kind: config.Loss = "listwise",
+        vision_cfg: config.VisionConfig | None = None,
+        image_root: str = ".",
+        checkpoint: pathlib.Path | None = None,
     ) -> "MaskedEncoder":
         """Loads the encoder named by `model_cfg`.
 
@@ -330,14 +366,25 @@ class MaskedEncoder(base.DecisionModel):
                 f"loss {loss_kind} needs format.no_token (e.g. ' no'): it is "
                 "applied to logit(yes) - logit(no), not to logit(yes) alone"
             )
+        if (
+            vision_cfg
+            and vision_cfg.id
+            and model_cfg.attention == config.VARLEN
+        ):
+            raise ValueError("Use model.attention=sdpa for image rows")
         tokenizer = transformers.AutoTokenizer.from_pretrained(
             model_cfg.id, revision=model_cfg.revision
         )
         model = load_mlm(
             model_cfg.id, model_cfg.revision, model_cfg.attention, dtype
         )
-        scorer = Scorer(model, *verbalizer_ids(tokenizer, fmt)).to(device)
-        return cls(
+        scorer = Scorer(model, *verbalizer_ids(tokenizer, fmt))
+        if vision_cfg and vision_cfg.id:
+            scorer.vision = Vision(
+                vision_cfg, model.config.hidden_size, checkpoint
+            ).to(dtype)
+        scorer.to(device)
+        result = cls(
             scorer,
             tokenizer,
             device,
@@ -346,6 +393,8 @@ class MaskedEncoder(base.DecisionModel):
             model_cfg.pack_tokens,
             model_cfg.pack_train,
         )
+        result.image_root = pathlib.Path(image_root)
+        return result
 
     @classmethod
     def from_run(
@@ -370,7 +419,14 @@ class MaskedEncoder(base.DecisionModel):
             attention=attention or cfg.model.attention,
         )
         encoder = cls.build(
-            model_cfg, cfg.format, device, dtype, cfg.optim.loss
+            model_cfg,
+            cfg.format,
+            device,
+            dtype,
+            cfg.optim.loss,
+            cfg.vision,
+            cfg.data.source,
+            pathlib.Path(run) / "model" / "vision",
         )
         encoder.eval()
         return encoder
@@ -389,11 +445,23 @@ class MaskedEncoder(base.DecisionModel):
         self, example: schema.Example, rng: random.Random | None = None
     ) -> MaskEncoding:
         """`encode` with this model's tokenizer and format."""
+        if example.image and self.unwrapped.vision is None:
+            raise ValueError("Image rows require vision.id")
         return encode(example, self.tokenizer, self.fmt, rng)
 
     def num_tokens(self, example: schema.Example) -> int:
-        """Prompt tokens."""
-        return len(self.encode(example).input_ids)
+        """Prompt length including image patches without decoding pixels."""
+        length = len(self.encode(example).input_ids)
+        tower = self.unwrapped.vision if example.image else None
+        return length + (tower.tokens if tower else 0)
+
+    def _pixels(self, ex: MaskEncoding) -> torch.Tensor | None:
+        if ex.image is None:
+            return None
+        tower = self.unwrapped.vision
+        if tower is None:
+            raise ValueError("Image rows require vision.id")
+        return tower.pixels(open_image(self.image_root, ex.image.path))
 
     @torch.no_grad()
     def score_encoded(
@@ -416,6 +484,8 @@ class MaskedEncoder(base.DecisionModel):
                     self.device,
                 )
                 kwargs = packed.model_kwargs() if self.is_packed else {}
+                if encoded[batch[0]].image is not None:
+                    kwargs["pixels"] = self._pixels(encoded[batch[0]])
                 s = scorer(packed.input_ids, packed.masks, **kwargs)
             for i, row in zip(batch, s.split(packed.splits), strict=True):
                 out[i] = row.float().cpu()
@@ -434,22 +504,60 @@ class MaskedEncoder(base.DecisionModel):
         ex = self.encode(example)
         ids = torch.tensor([ex.input_ids], device=self.device)
         with torch.autocast(self.device.type, dtype=torch.bfloat16):
-            hidden = self.unwrapped.hidden_states(ids)
+            hidden = self.unwrapped.hidden_states(ids, pixels=self._pixels(ex))[
+                -ids.size(1) :
+            ]
             s = self.unwrapped.scores(hidden[ex.masks])
         return ex, hidden.float(), s.float()
+
+    @torch.no_grad()
+    def predict_boxes(
+        self, example: schema.Example
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Returns scores and [Q,5] xyxy/confidence for the predicted option."""
+        ex = self.encode(example)
+        with torch.autocast(self.device.type, dtype=torch.bfloat16):
+            scores, pred = self.unwrapped(
+                torch.tensor([ex.input_ids], device=self.device),
+                torch.tensor(ex.masks, device=self.device),
+                pixels=self._pixels(ex),
+                ground=-1,
+            )
+        return scores, torch.cat((pred[:, :4], pred[:, 4:].sigmoid()), dim=1)
 
     def loss(
         self, example: schema.Example, rng: random.Random
     ) -> base.LossOutput:
-        """The recipe's -log p_gold; logs it and whether argmax s is gold."""
+        """Decision loss on all rows and set loss on annotated images."""
         ex = self.encode(example, rng)
-        s = self.network(
+        tower = self.unwrapped.vision
+        target = ex.image.boxes if ex.image else None
+        weight = tower.cfg.box_weight if tower else 0.0
+        supervised = target is not None and weight > 0
+        output = self.network(
             torch.tensor([ex.input_ids], device=self.device),
             torch.tensor(ex.masks, device=self.device),
+            pixels=self._pixels(ex),
+            ground=ex.gold if supervised else None,
         )
-        value = option.loss(s, ex.gold, self.loss_kind)
-        hit = (s.argmax() == ex.gold).float()
-        return base.LossOutput(value, {"loss": value.detach(), "accuracy": hit})
+        s = output[0] if supervised else output
+        decision = option.loss(s, ex.gold, self.loss_kind)
+        value = decision
+        logs = {"accuracy": (s.argmax() == ex.gold).float()}
+        if tower is not None:
+            spatial = decision.new_zeros(())
+            if supervised:
+                gold = torch.as_tensor(
+                    target, device=self.device, dtype=torch.float32
+                ).reshape(-1, 4)
+                spatial = boxes.loss(output[1], gold)
+                value = decision + weight * spatial
+            logs.update(
+                decision_loss=decision.detach(),
+                box_loss=spatial.detach(),
+                box_supervised=decision.new_tensor(float(supervised)),
+            )
+        return base.LossOutput(value, {"loss": value.detach(), **logs})
 
     def training_packs(
         self,
@@ -490,7 +598,13 @@ class MaskedEncoder(base.DecisionModel):
 
     def save(self, path: pathlib.Path, accelerator: Any) -> None:
         """The encoder weights and tokenizer (fp32, as trained)."""
-        accelerator.wait_for_everyone()
+        if self.device.type == "cpu" and torch.distributed.is_initialized():
+            # Accelerate passes GPU IDs even for Gloo on MPS-capable hosts.
+            torch.distributed.barrier()
+        else:
+            accelerator.wait_for_everyone()
         if accelerator.is_main_process:
             accelerator.unwrap_model(self.network).model.save_pretrained(path)
             self.tokenizer.save_pretrained(path)
+            if self.unwrapped.vision is not None:
+                self.unwrapped.vision.save(path / "vision")

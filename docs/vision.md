@@ -11,6 +11,7 @@ decision-models-build-vision --config configs/data/vision_starter.yaml
 |---|---:|---|
 | [vision_starter.yaml](../configs/data/vision_starter.yaml) | 10k | AI2D, ScienceQA-IMG and TextbookQA |
 | [vision_mixed.yaml](../configs/data/vision_mixed.yaml) | 10k | Half existing text decisions, half starter images |
+| [vision_mixed_grounded.yaml](../configs/data/vision_mixed_grounded.yaml) | 20k | 50% text, 35% grounded Visual7W, 15% ScienceQA-IMG |
 | [vision_grounded.yaml](../configs/data/vision_grounded.yaml) | 30k | Visual7W, binary VSR, GeoEvidence and weakly grounded VCR |
 | [vision_joint.yaml](../configs/data/vision_joint.yaml) | 100k | Twelve decision sources, with optional evidence |
 
@@ -144,9 +145,68 @@ if row.image is not None:
     boxes = row.image.boxes  # gold supervision only
 ```
 
-Pass the split root to the vision model and load pixels inside its loss
-and scoring paths. Apply geometric transforms to boxes and pixels together.
-Use row.image.context for object references. VCR rationale mentions
-are weak supervision. Mask the localization loss when boxes are missing.
-Existing text encoders ignore pixels. This data path does not implement
-SigLIP, a box loss or a multimodal training entry point.
+The model only reads pixels from the input. Keep the boxes for supervision.
+VCR rationale mentions are weak targets. The baseline does not draw object
+proposals or encode their IDs separately.
+
+## Train UltraBERT with SigLIP 2
+
+Use [the encoder recipe](../configs/train/ultrabert_siglip2.yaml) with
+the usual Accelerate trainer. The mixed grounded build needs existing
+text splits and the Visual-CoT Visual7W files above. ScienceQA-IMG streams
+from the Hub. Inspect manifest.json for actual counts after cleaning.
+
+```sh
+# Run make data first if the text splits are missing.
+decision-models-build-vision --config configs/data/vision_mixed_grounded.yaml
+make train-encoder CONFIG=configs/train/ultrabert_siglip2.yaml GPUS=0
+```
+
+The default trains pretrained UltraBERT-380M at 1.5e-5 and a randomly
+initialized [SigLIP 2 Base](https://huggingface.co/google/siglip2-base-patch16-384)
+vision tower, projection and box head at 3e-4. The vision configuration
+comes from the pinned model. For a pretrained comparison, load the
+tower weights and use a separate run directory.
+
+```sh
+make train-encoder CONFIG=configs/train/ultrabert_siglip2.yaml GPUS=0,1 \
+  ARGS="vision.pretrained=true vision.lr=3e-5 run.out=runs/siglip2_pretrained"
+```
+
+The fixed 384px grid uses Transformers' SiglipVisionModel. Full-frame
+resizing preserves normalized xyxy coordinates. The 576 projected patches
+precede the text in UltraBERT and count toward data.max_tokens. Use SDPA
+with one row per forward. Text-only rows bypass vision entirely.
+
+The existing shuffled-mask loss runs on every row. On annotated images
+the gold option's contextual mask state conditions 16 learned queries over
+the fused patch states. Hungarian matching pairs queries with targets using
+objectness, L1 and generalized IoU. The row objective adds
+`vision.box_weight * (BCE + 5 * L1 + 2 * (1 - GIoU))` to the decision loss.
+Missing boxes skip localization. An explicit empty list trains background
+only. Increase vision.queries for dense annotations. At most that many
+targets can match per image.
+
+Training logs decision_loss and box_loss averaged over all rows, plus
+box_supervised (fraction of rows contributing box loss). The built-in
+evaluation reports decision metrics. Use vision.box_weight=0 for the
+starter or mixed recipe with no spatial labels.
+
+### Predict regions
+
+The run stores the vision weights and architecture under model/vision.
+Keep the split folder available. If it moves, set model.image_root to
+the new directory. Predictions condition on the selected option.
+
+```python
+from decision_models.models.encoder import MaskedEncoder
+from decision_models.data import storage
+
+model = MaskedEncoder.from_run("runs/ultrabert_siglip2")
+rows = storage.load_examples(str(model.image_root), "eval")
+image_row = next(r for r in rows if r.image is not None)
+scores, regions = model.predict_boxes(image_row)
+answer = image_row.options[int(scores.argmax())]
+# Each row is normalized x1, y1, x2, y2 and objectness probability.
+best = regions[regions[:, 4].argmax()]
+```

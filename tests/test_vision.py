@@ -18,7 +18,9 @@ from decision_models.data.vision import build
 from decision_models.training import vision
 
 
-@pytest.mark.parametrize("name", ["starter", "grounded", "joint", "mixed"])
+@pytest.mark.parametrize(
+    "name", ["starter", "grounded", "joint", "mixed", "mixed_grounded"]
+)
 def test_configs(name):
     cfg = config.load(build.Build, f"configs/data/vision_{name}.yaml")
     assert sum(s.weight for s in cfg.sources.values()) == 100

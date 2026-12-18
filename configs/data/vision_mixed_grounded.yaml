@@ -1,0 +1,14 @@
+# Prebuilt text splits plus image questions with and without evidence.
+out: data/splits/vision_mixed_grounded
+train_rows: 20000
+sources:
+  text:
+    weight: 50
+    adapter: text
+    path: data/splits/reason_long_nimble
+  visual7w:
+    weight: 35
+    adapter: visual_cot
+    path: data/vision/visual_cot/metadata/visual7w_cot_train.jsonl
+    images: data/vision/visual_cot/images/visual7w
+  scienceqa: {weight: 15, adapter: choices, repo: lmms-lab/ScienceQA-IMG}

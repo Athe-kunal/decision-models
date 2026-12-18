@@ -1,0 +1,28 @@
+# Pretrained UltraBERT and a random SigLIP 2 Base vision tower.
+model:
+  id: dmis-lab/UltraBERT-380M
+  revision: 671a38c087233c0cc72c5bfceea6fffa2822f1db
+  attention: sdpa
+  pack_train: false
+  gradient_checkpointing: true
+vision:
+  id: google/siglip2-base-patch16-384
+  revision: f775b65a79762255128c981547af89addcfe0f88
+  pretrained: false
+  lr: 0.0003
+  box_weight: 1.0
+  queries: 16
+format:
+  yes_token: " yes"
+  no_token: " no"
+data:
+  source: data/splits/vision_mixed_grounded
+  max_tokens: 32768
+optim:
+  loss: sigmoid_norm
+  lr: 1.5e-5
+  batch_size: 32
+run:
+  out: runs/ultrabert_siglip2
+  mixed_precision: bf16
+  epochs: 1
