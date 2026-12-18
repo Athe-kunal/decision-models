@@ -291,6 +291,18 @@ class EncoderOptimConfig(OptimConfig):
 
 
 @dataclasses.dataclass
+class VisionConfig:
+    """Optional fixed-grid SigLIP 2 tower. Empty id selects text-only."""
+
+    id: str = ""
+    revision: str | None = None
+    pretrained: bool = False
+    queries: int = 16
+    box_weight: float = 1.0
+    lr: float = 3e-4
+
+
+@dataclasses.dataclass
 class EncoderTrainConfig:
     """Everything one encoder training run reads."""
 
@@ -303,6 +315,7 @@ class EncoderTrainConfig:
         default_factory=EncoderOptimConfig
     )
     run: RunConfig = dataclasses.field(default_factory=RunConfig)
+    vision: VisionConfig = dataclasses.field(default_factory=VisionConfig)
 
 
 # ---------------------------------------------------------------------------
@@ -693,7 +706,7 @@ def load(
 
 def save(cfg: DictConfig, path: str | pathlib.Path) -> None:
     """Writes a loaded config as YAML."""
-    OmegaConf.save(cfg, path)
+    OmegaConf.save(cfg, path, resolve=True)
 
 
 def from_command_line(

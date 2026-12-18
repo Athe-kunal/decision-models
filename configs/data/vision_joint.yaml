@@ -1,0 +1,30 @@
+out: ${oc.env:LLM_JEV_DATA,data}/splits/vision_joint
+train_rows: 100000
+require_boxes: false
+sources:
+  figureqa: {weight: 15, adapter: figureqa, repo: vikhyatk/figureqa}
+  vcr: {weight: 10, adapter: vcr, repo: Rowan/vcr, subset: image_examples}
+  textbookqa: {weight: 8, adapter: tqa, repo: HuggingFaceM4/the_cauldron, subset: tqa}
+  scienceqa: {weight: 8, adapter: choices, repo: lmms-lab/ScienceQA-IMG}
+  ai2d: {weight: 7, adapter: grouped, repo: tasksource/ai2d}
+  iconqa: {weight: 7, adapter: grouped, repo: tasksource/iconqa-text}
+  aokvqa: {weight: 5, adapter: choices, repo: HuggingFaceM4/A-OKVQA}
+  geometry3k: {weight: 3, adapter: geometry, repo: WaltonFuture/geometry3k-mcq}
+  sem_tab_facts:
+    weight: 15
+    adapter: prepared
+    path: ${oc.env:LLM_JEV_DATA,data}/vision/sem_tab_facts/train.jsonl
+  geo:
+    weight: 5
+    adapter: geo
+    path: ${oc.env:LLM_JEV_DATA,data}/vision/geo/train/metadata.jsonl
+  visual7w:
+    weight: 15
+    adapter: visual_cot
+    path: ${oc.env:LLM_JEV_DATA,data}/vision/visual_cot/metadata/visual7w_cot_train.jsonl
+    images: ${oc.env:LLM_JEV_DATA,data}/vision/visual_cot/images/visual7w
+  vsr:
+    weight: 2
+    adapter: visual_cot
+    path: ${oc.env:LLM_JEV_DATA,data}/vision/visual_cot/metadata/vsr_cot_train.jsonl
+    images: ${oc.env:LLM_JEV_DATA,data}/vision/visual_cot/images/vsr

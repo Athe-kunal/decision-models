@@ -1,0 +1,7 @@
+out: ${oc.env:LLM_JEV_DATA,data}/splits/vision_starter
+train_rows: 10000
+require_boxes: false
+sources:
+  textbookqa: {weight: 30, adapter: tqa, repo: HuggingFaceM4/the_cauldron, subset: tqa}
+  scienceqa: {weight: 40, adapter: choices, repo: lmms-lab/ScienceQA-IMG}
+  ai2d: {weight: 30, adapter: grouped, repo: tasksource/ai2d}
