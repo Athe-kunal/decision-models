@@ -1,0 +1,24 @@
+out: data/splits/vision_grounded
+train_rows: 30000
+require_boxes: true
+sources:
+  visual7w:
+    weight: 65
+    adapter: visual_cot
+    path: data/vision/visual_cot/metadata/visual7w_cot_train.jsonl
+    images: data/vision/visual_cot/images/visual7w
+  geo:
+    weight: 15
+    adapter: geo
+    path: data/vision/geo/train/metadata.jsonl
+  vsr:
+    weight: 5
+    adapter: visual_cot
+    path: data/vision/visual_cot/metadata/vsr_cot_train.jsonl
+    images: data/vision/visual_cot/images/vsr
+  vcr:
+    weight: 15
+    adapter: vcr
+    repo: Rowan/vcr
+    revision: 76c63a5cf6a4dcbaf7215628fe0accbb5d7156fc
+    subset: image_examples
