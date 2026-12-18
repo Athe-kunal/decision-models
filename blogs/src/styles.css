@@ -893,27 +893,28 @@ a.sec { text-decoration: none; }
 .encl-norm td { text-align: center; font-family: inherit; }
 .encl-common .encl-cap { text-align: center; }
 
-/* The branches are alternative models for the same image. */
-.vision-flow { margin: 18px 0; text-align: center; }
-.vision-flow small { display: block; color: var(--muted); font-size: 14px; }
-.vision-end { display: flex; align-items: center; justify-content: center; gap: 20px; text-align: left; }
-.vision-end svg { flex: none; }
-.vision-fork { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
-.vision-fork::before, .vision-fork::after {
-  content: ""; grid-column: 1 / -1; justify-self: center; width: 51%; height: 16px;
-  border: 2px solid var(--c1); border-bottom: 0; border-radius: 10px 10px 0 0;
-}
-.vision-fork::after { transform: rotate(180deg); }
-.vision-lane { background: var(--surface); border-radius: 14px; padding: 18px 10px; font-size: 15px; }
-.vision-lane strong { color: var(--lane); font: 600 20px var(--display); }
-.vision-seq { margin-top: 12px; }
-.vision-seq span, .vision-seq code { display: inline-block; font: 13px var(--mono); padding: 5px; background: var(--raised); }
-.vision-seq span { color: var(--c1); margin-right: 6px; }
-.vision-seq code { display: block; margin-top: 5px; color: var(--lane); }
-.vision-down { width: 1px; height: 19px; background: var(--lane); margin: 10px auto; position: relative; }
-.vision-down::after { content: ""; position: absolute; bottom: 0; left: -3px; width: 6px; height: 6px; border: solid var(--lane); border-width: 0 1px 1px 0; transform: rotate(45deg); }
-@media (max-width: 700px) {
-  .vision-fork { grid-template-columns: 1fr; margin: 16px 0; }
-  .vision-fork::before, .vision-fork::after { display: none; }
-  .vision-end { gap: 10px; }
-}
+/* section 11: vision stepper */
+.vis-fig { margin: 0; display: grid; gap: 8px; justify-items: center; }
+.vis-fig svg { width: 100%; max-width: 340px; }
+.vis-frame { fill: none; stroke: var(--line); }
+.vis-bar { fill: var(--c1); opacity: 0.85; }
+.vis-grid line { stroke: var(--surface); stroke-width: 0.6; }
+.vis-gold { fill: none; stroke: var(--c6); stroke-width: 2.5; stroke-dasharray: 6 4; }
+.vis-pred { fill: color-mix(in srgb, var(--c5) 12%, transparent); stroke: var(--c5); stroke-width: 2.5; }
+.vis-other { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 3 3; }
+.vis-row { display: grid; gap: 14px; }
+.vis-row .vis-fig svg { max-width: 260px; }
+.vis-tokens, .vis-branch { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.vis-tok, .vis-patches { font: 12.5px var(--mono); padding: 5px 7px; border-radius: 6px; background: var(--raised); }
+.vis-patches { background: color-mix(in srgb, var(--c1) 22%, transparent); color: var(--c1); font-weight: 600; padding: 12px 18px; }
+.vis-patches.small { padding: 5px 10px; }
+.vis-mask { color: var(--c5); font-weight: 600; }
+.vis-seq .viz-label { margin: 10px 0; }
+.vis-branches { display: grid; gap: 8px; margin-top: 6px; }
+.vis-branch { font: 12.5px var(--mono); color: var(--muted); }
+.vis-attn { fill: color-mix(in srgb, var(--accent) 30%, transparent); }
+.vis-split { stroke: var(--muted); stroke-dasharray: 3 3; }
+.vis-axis { font: 10px var(--mono); fill: var(--muted); text-anchor: middle; }
+.vis-seq .vis-fig svg { max-width: 200px; }
+.vis-legend { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; justify-self: start; }
+.vis-legend span { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 8px; vertical-align: -1px; }

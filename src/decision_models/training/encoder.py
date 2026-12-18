@@ -28,7 +28,6 @@ def build(
         torch.float32,
         cfg.optim.loss,
         cfg.vision,
-        cfg.data.source,
     )
     if cfg.model.gradient_checkpointing:
         kwargs = {"use_reentrant": False}

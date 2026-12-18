@@ -14,7 +14,7 @@ from decision_models.data import schema
 from decision_models.data import storage
 from decision_models.data.vision import adapters
 from decision_models.data.vision import build
-from decision_models.training import vision
+from decision_models.data.vision import open_image
 
 
 def _one(cls, **row):
@@ -48,6 +48,10 @@ def test_adapters():
         adapters.Geometry, problem="<image>Q\nChoices:\n1\n2", answer="2"
     )
     assert item.gold == 1 and item.question == "Q"
+    hinted = _one(
+        adapters.Choices, question="Q", choices=["a", "b"], answer=0, hint="H"
+    )
+    assert hinted.parts == (schema.Part("Context", "H"),)
 
 
 def test_boxes():
@@ -95,6 +99,42 @@ def test_boxes():
         boxes=[box + [0.99]],
     )
     assert vcr.image.boxes == expected and vcr.image.evidence == "rationale"
+    # A box past the edge is clipped; one with no area drops only itself and
+    # keeps later rationale references aligned.
+    edge = _one(
+        adapters.VisualCot, **row | {"bboxs": [[50, 0, 100.5, 60]]}, answer="no"
+    )
+    assert edge.image.boxes == ((0.5, 0, 1, 1),)
+    qa["rationale_choice_tokens"][1] = [{"object_indices": [0, 1]}]
+    vcr = _one(
+        adapters.Vcr,
+        **row,
+        objects=["person", "dog"],
+        annotations=[qa],
+        boxes=[[10, 10, 10, 20, 0.9], box + [0.99]],
+    )
+    assert vcr.image.boxes == expected
+
+
+def test_malformed_record_is_skipped(tmp_path):
+    class Two(adapters.Adapter):
+        def decisions(self, row):
+            (key,) = row["keys"]
+            yield self.example("Q", ("a", "b"), key)
+
+    path = tmp_path / "quiz.jsonl"
+    records = [dict(image="0.png", keys=[0, 1])]
+    for i in range(20):
+        Image.new("RGB", (4, 4), (i, 0, 0)).save(tmp_path / f"{i}.png")
+        records.append(dict(image=f"{i}.png", keys=[i % 2]))
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    cfg = build.Build(
+        str(tmp_path / "out"),
+        {"q": build.Source("two", 1, path=str(path))},
+        eval_fraction=0.5,
+    )
+    manifest = build.build(cfg, {"two": Two})
+    assert manifest["dropped"]["malformed_records"] == 1
 
 
 def test_capacity_and_conflicts():
@@ -158,8 +198,8 @@ def test_build_round_trip(tmp_path):
     assert examples["Q0"] and examples["Q1"] and examples["Q2"]
     assert examples["Q0"].boxes is None and examples["Q1"].boxes == ()
     assert examples["Q2"].boxes == ((0.1, 0, 1, 0.5),)
-    pixels = vision.load(train[0], cfg.out)
-    assert pixels and pixels.size == (8, 5)
+    assert train[0].image
+    assert open_image(train[0].image.path).size == (8, 5)
     assert build.build(cfg) == result
     blocked = tmp_path / "deny"
     blocked.write_text(train[0].group)
@@ -249,7 +289,7 @@ def test_shared_schema_and_mixed_splits(tmp_path, example):
     rows = storage.load_examples(cfg.out, "train")
     plain, combined = sorted(rows, key=lambda r: r.image is not None)
     assert plain == dataclasses.replace(example, id="train")
-    assert vision.load(plain, cfg.out) is None
+    assert plain.image is None
     assert "eval" in {r.id for r in storage.load_examples(cfg.out, "eval")}
     assert combined.parts == (schema.Part("Fact", "one"),)
     assert combined.spans == (schema.Span(0, 0, 3),)

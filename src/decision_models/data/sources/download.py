@@ -348,7 +348,11 @@ def benchmark_path(name: str, filename: str) -> pathlib.Path:
 
 
 def dataset_cache(name: str) -> str | None:
-    """Relocates dataset downloads while preserving Hub defaults otherwise."""
+    """The vision streaming cache: under LLM_JEV_DATA, else the Hub default.
+
+    Pinned text snapshots stay in the default Hub cache, so setting
+    LLM_JEV_DATA does not trigger new downloads of them.
+    """
     root = os.environ.get("LLM_JEV_DATA")
     return str(pathlib.Path(root) / ".cache" / name) if root else None
 
@@ -392,7 +396,6 @@ def _snapshot(name: str) -> pathlib.Path:
             snapshot_download(
                 repo_id=source["repo"],
                 repo_type="dataset",
-                cache_dir=dataset_cache("hub"),
                 revision=source["revision"],
                 allow_patterns=source["files"],
                 local_files_only=local_files_only,

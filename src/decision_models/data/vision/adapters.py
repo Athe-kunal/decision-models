@@ -103,9 +103,11 @@ class Choices(Adapter):
     """ScienceQA-IMG and A-OKVQA have different gold fields."""
 
     def decisions(self, row: Row) -> Examples:
-        """Excludes solutions, lectures and direct answers."""
+        """Keeps ScienceQA's hint; excludes solutions, lectures and answers."""
         gold = row["answer"] if "answer" in row else row["correct_choice_idx"]
-        yield self.example(row["question"], row["choices"], gold)
+        hint = (row.get("hint") or "").strip()
+        parts = (schema.Part("Context", hint),) if hint else ()
+        yield self.example(row["question"], row["choices"], gold, parts=parts)
 
 
 class Grouped(Adapter):
@@ -153,14 +155,15 @@ class Figure(Adapter):
             yield from self._binary(qa["question"], qa["answer"])
 
 
-def _scale(
-    boxes: Iterable[Sequence[float]], width: int, height: int
-) -> list[Box]:
+def _scale(box: Sequence[float], width: int, height: int) -> Box | None:
+    """A pixel xyxy box clipped to the image, or None if nothing is left."""
     if width <= 0 or height <= 0:
         raise ValueError("Expected positive annotation dimensions")
-    return [
-        (x / width, y / height, u / width, v / height) for x, y, u, v in boxes
-    ]
+    x, y, u, v = (
+        min(max(c / s, 0.0), 1.0)
+        for c, s in zip(box, (width, height, width, height), strict=True)
+    )
+    return (x, y, u, v) if x < u and y < v else None
 
 
 class VisualCot(Adapter):
@@ -168,7 +171,8 @@ class VisualCot(Adapter):
 
     def decisions(self, row: Row) -> Examples:
         """Adds the positive answer to Visual7W's three distractors."""
-        boxes = _scale(row["bboxs"], row["width"], row["height"])
+        scaled = (_scale(b, row["width"], row["height"]) for b in row["bboxs"])
+        boxes = [box for box in scaled if box]
         if not boxes:
             return
         if "multiple_choices" in row:
@@ -196,11 +200,12 @@ class GeoEvidence(Adapter):
         if row["question_type"] == "single_choice":
             (key,) = row["answer_labels"]
             labels = [choice["label"] for choice in row["choices"]]
+            box = _scale(row["bbox_original"], *row["original_size"])
             yield self.example(
                 row["question"],
                 [c["text"] for c in row["choices"]],
                 labels.index(key),
-                _scale([row["bbox_original"]], *row["original_size"]),
+                [box] if box else None,
                 "geo",
             )
 
@@ -210,14 +215,16 @@ class Vcr(Adapter):
 
     def decisions(self, row: Row) -> Examples:
         """Preserves object order and resolves gold rationale references."""
-        regions = _scale(
-            [b[:4] for b in row["boxes"]], row["width"], row["height"]
-        )
+        # Keep indices aligned with rationale references: None marks a
+        # proposal that lies outside the image.
+        regions = [
+            _scale(b[:4], row["width"], row["height"]) for b in row["boxes"]
+        ]
         context = {"objects": row["objects"], "regions": regions}
         for qa in row["annotations"]:
             rationale = qa["rationale_choice_tokens"][qa["rationale_label"]]
             ids = sorted({i for t in rationale for i in t["object_indices"]})
-            boxes = [regions[i] for i in ids]
+            boxes = [box for i in ids if (box := regions[i])]
             yield self.example(
                 qa["question_text"],
                 qa["answer_choice_texts"],

@@ -1,12 +1,14 @@
 """Examples as a `datasets.Dataset`: the container the pipeline maps over."""
 
 from collections.abc import Iterable
+import dataclasses
 import pathlib
 
 import datasets
 from loguru import logger
 
 from decision_models.data import schema
+from decision_models.data import vision
 from decision_models.data.sources import download
 
 DEFAULT_SOURCE = "data/splits/reason_long_nimble"  # local copy or a Hub id
@@ -76,6 +78,23 @@ def splits_home() -> pathlib.Path:
     return download.data_home() / "splits"
 
 
+def _local_file(source: str, split: str) -> pathlib.Path | None:
+    """The local Parquet file of `source`, or None for a Hub dataset id.
+
+    Raises:
+      FileNotFoundError: If `source` is a local folder without <split>.parquet.
+    """
+    root = pathlib.Path(source)
+    if not root.exists() and (splits_home() / source).is_dir():
+        root = splits_home() / source
+    path = root / f"{split}.parquet" if root.is_dir() else root
+    if path.suffix == ".parquet" and path.exists():
+        return path
+    if root.exists():
+        raise FileNotFoundError(f"no {split}.parquet in {source}")
+    return None
+
+
 def load_dataset(
     source: str = DEFAULT_SOURCE, split: str = "train"
 ) -> datasets.Dataset:
@@ -90,16 +109,10 @@ def load_dataset(
     Raises:
       FileNotFoundError: If `source` is a local folder without <split>.parquet.
     """
-    root = pathlib.Path(source)
-    if not root.exists() and (splits_home() / source).is_dir():
-        root = splits_home() / source
-    path = root / f"{split}.parquet" if root.is_dir() else root
-    if path.suffix == ".parquet" and path.exists():
+    if path := _local_file(source, split):
         dataset = datasets.Dataset.from_parquet(str(path))
         logger.info("{} examples from {}", len(dataset), path)
         return dataset
-    if root.exists():
-        raise FileNotFoundError(f"no {split}.parquet in {source}")
     dataset = datasets.load_dataset(source, split=split)
     if (
         "source_spans" in dataset.column_names
@@ -114,5 +127,25 @@ def load_dataset(
 def load_examples(
     source: str = DEFAULT_SOURCE, split: str = "train"
 ) -> list[schema.Example]:
-    """`load_dataset` as validated `Example`s."""
-    return [schema.Example.from_row(row) for row in load_dataset(source, split)]
+    """`load_dataset` as validated `Example`s.
+
+    Image paths in a local split are made absolute against its folder, so
+    any split can be scored wherever its model was trained.
+    """
+    path = _local_file(source, split)
+    examples = [
+        schema.Example.from_row(row) for row in load_dataset(source, split)
+    ]
+    if path is None:
+        return examples
+    return [
+        dataclasses.replace(
+            e,
+            image=dataclasses.replace(
+                e.image, path=str(vision.resolve(path.parent, e.image.path))
+            ),
+        )
+        if e.image
+        else e
+        for e in examples
+    ]

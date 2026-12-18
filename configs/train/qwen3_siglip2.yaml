@@ -1,4 +1,4 @@
-# Qwen3 with a trainable SigLIP 2 tower. Use DDP for mixed rows.
+# Qwen3 with a trainable, pretrained SigLIP 2 tower. Use DDP for mixed rows.
 model:
   id: Qwen/Qwen3-0.6B
   finetune: lora
@@ -9,8 +9,8 @@ objective:
 vision:
   id: google/siglip2-base-patch16-384
   revision: f775b65a79762255128c981547af89addcfe0f88
-  pretrained: false
-  lr: 0.0003
+  pretrained: true
+  lr: 3.0e-5
   box_weight: 1.0
   queries: 16
 data:

@@ -95,9 +95,9 @@ class Vision(nn.Module):
         end = start + (1 - start) * fraction
         return torch.cat([start, end, raw[:, 4:]], dim=-1)
 
-    def read(self, root: Path, image: schema.ImageRef) -> torch.Tensor:
-        """Decodes one image relative to its split directory."""
-        return self.pixels(open_image(root, image.path))
+    def read(self, image: schema.ImageRef) -> torch.Tensor:
+        """Decodes one image (paths are resolved when a split is loaded)."""
+        return self.pixels(open_image(image.path))
 
     def objective(
         self,

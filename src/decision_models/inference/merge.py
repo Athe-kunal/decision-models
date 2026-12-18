@@ -19,6 +19,11 @@ from decision_models.models import decoder
 def main() -> None:
     """Writes the merged model and tokenizer to `out`."""
     cfg, _ = config.from_command_line(config.MergeConfig, __doc__)
+    if (pathlib.Path(cfg.adapter) / "vision").is_dir():
+        raise ValueError(
+            f"{cfg.adapter} has a SigLIP tower, which merged weights cannot "
+            "carry; load the run directory with TrieDecoder.for_inference"
+        )
     model = decoder.TrieDecoder.for_inference(cfg.model, cfg.adapter, "cpu")
     out = pathlib.Path(cfg.out)
     model.unwrapped.save_pretrained(str(out))

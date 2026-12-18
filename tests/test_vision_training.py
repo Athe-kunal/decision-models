@@ -80,7 +80,8 @@ def mixed(tmp_path, encoder_dir, example):
     )
     run = OmegaConf.to_object(raw)
     assert isinstance(run, config.EncoderTrainConfig)
-    return run, raw, rows
+    # Rows as training reads them: image paths resolved against tmp_path.
+    return run, raw, storage.load_examples(str(tmp_path), "eval")
 
 
 def test_mixed_gradients(mixed):
@@ -195,6 +196,7 @@ def test_qwen_mixed_training(mixed, decoder_dir, mode):
             f"model.id={decoder_dir}",
             f"model.finetune={mode}",
             f"vision.id={enc.vision.id}",
+            "vision.pretrained=false",  # the tiny tower has no weights
             "vision.queries=3",
             "vision.box_weight=0.5",
             f"data.source={enc.data.source}",

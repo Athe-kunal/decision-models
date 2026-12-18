@@ -339,7 +339,6 @@ class MaskedEncoder(base.DecisionModel):
         self.loss_kind = loss_kind
         self.pack_tokens = pack_tokens
         self.pack_train = pack_train
-        self.image_root = pathlib.Path(".")
 
     @classmethod
     def build(
@@ -350,7 +349,6 @@ class MaskedEncoder(base.DecisionModel):
         dtype: torch.dtype = torch.float32,
         loss_kind: config.Loss = "listwise",
         vision_cfg: config.VisionConfig | None = None,
-        image_root: str = ".",
         checkpoint: pathlib.Path | None = None,
     ) -> "MaskedEncoder":
         """Loads the encoder named by `model_cfg`.
@@ -383,7 +381,7 @@ class MaskedEncoder(base.DecisionModel):
                 vision_cfg, model.config.hidden_size, checkpoint
             ).to(dtype)
         scorer.to(device)
-        result = cls(
+        return cls(
             scorer,
             tokenizer,
             device,
@@ -392,8 +390,6 @@ class MaskedEncoder(base.DecisionModel):
             model_cfg.pack_tokens,
             model_cfg.pack_train,
         )
-        result.image_root = pathlib.Path(image_root)
-        return result
 
     @classmethod
     def from_run(
@@ -424,7 +420,6 @@ class MaskedEncoder(base.DecisionModel):
             dtype,
             cfg.optim.loss,
             cfg.vision,
-            cfg.data.source,
             pathlib.Path(run) / "model" / "vision",
         )
         encoder.eval()
@@ -465,7 +460,7 @@ class MaskedEncoder(base.DecisionModel):
         tower = self.vision
         if tower is None:
             raise ValueError("Image rows require vision.id")
-        return tower.read(self.image_root, ex.image)
+        return tower.read(ex.image)
 
     @torch.no_grad()
     def score_encoded(

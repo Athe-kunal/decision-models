@@ -24,6 +24,12 @@ from decision_models.data import storage
 from decision_models.data.sources import download
 from decision_models.data.vision import adapters
 from decision_models.data.vision import open_image
+from decision_models.data.vision import resolve
+
+# Raised by an adapter on a record whose shape it does not expect, e.g. two
+# images or an answer label missing from the choices. Missing image files
+# (OSError) still stop the build.
+MALFORMED = (KeyError, IndexError, TypeError, ValueError)
 
 
 @dataclasses.dataclass
@@ -82,7 +88,8 @@ def _image(value: Any, source: Source) -> Image.Image:
         with Image.open(io.BytesIO(value["bytes"])) as image:
             return image.convert("RGB")
     root = Path(source.images or Path(source.path).parent)
-    return open_image(root, value["path"] if isinstance(value, dict) else value)
+    relative = value["path"] if isinstance(value, dict) else value
+    return open_image(resolve(root, relative))
 
 
 def image_id(image: Image.Image) -> str:
@@ -126,9 +133,13 @@ def _rows(
             continue
         adapter = registry[source.adapter]
         for index, row in enumerate(_records(source)):
-            image = _image(adapter.image(row), source)
-            group = image_id(image)
-            decisions = list(adapter(name, group).decisions(row))
+            try:
+                image = _image(adapter.image(row), source)
+                group = image_id(image)
+                decisions = list(adapter(name, group).decisions(row))
+            except MALFORMED:
+                counts["malformed_records"] += 1
+                continue
             if not decisions:
                 counts["ineligible_records"] += 1
                 continue

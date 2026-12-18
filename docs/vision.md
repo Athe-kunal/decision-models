@@ -27,7 +27,7 @@ need staging. Explicit CLI paths take precedence.
 |---|---:|---|
 | [vision_starter.yaml](../configs/data/vision_starter.yaml) | 10k | AI2D, ScienceQA-IMG and TextbookQA |
 | [vision_mixed.yaml](../configs/data/vision_mixed.yaml) | 10k | Half existing text decisions, half starter images |
-| [vision_mixed_grounded.yaml](../configs/data/vision_mixed_grounded.yaml) | 20k | 50% text, 35% grounded Visual7W, 15% ScienceQA-IMG |
+| [vision_mixed_grounded.yaml](../configs/data/vision_mixed_grounded.yaml) | 12k | 50% text, 35% grounded Visual7W, 15% ScienceQA-IMG |
 | [vision_grounded.yaml](../configs/data/vision_grounded.yaml) | 30k | Visual7W, binary VSR, GeoEvidence and weakly grounded VCR |
 | [vision_joint.yaml](../configs/data/vision_joint.yaml) | 100k | Twelve decision sources, with optional evidence |
 
@@ -154,12 +154,12 @@ Option shuffles preserve the image and evidence for the correct answer.
 import os
 
 from decision_models.data import storage
-from decision_models.training import vision
+from decision_models.data.vision import open_image
 
 root = os.path.join(os.getenv("LLM_JEV_DATA", "data"), "splits/vision_joint")
 row = storage.load_examples(root, "train")[0]
-pixels = vision.load(row, root)  # None for a text-only row
-if row.image is not None:
+if row.image is not None:  # paths are absolute once loaded
+    pixels = open_image(row.image.path)
     boxes = row.image.boxes  # gold supervision only
 ```
 
@@ -180,15 +180,14 @@ decision-models-build-vision --config configs/data/vision_mixed_grounded.yaml
 make train-encoder CONFIG=configs/train/ultrabert_siglip2.yaml GPUS=0
 ```
 
-The default trains pretrained UltraBERT-380M at 1.5e-5 and a randomly
-initialized [SigLIP 2 Base](https://huggingface.co/google/siglip2-base-patch16-384)
-vision tower, projection and box head at 3e-4. The vision configuration
-comes from the pinned model. For a pretrained comparison, load the
-tower weights and use a separate run directory.
+The default trains pretrained UltraBERT-380M at 1.5e-5 and the pretrained
+[SigLIP 2 Base](https://huggingface.co/google/siglip2-base-patch16-384)
+vision tower, projection and box head at 3e-5. For a random-tower ablation,
+train from scratch at a higher rate in a separate run directory.
 
 ```sh
 make train-encoder CONFIG=configs/train/ultrabert_siglip2.yaml GPUS=0,1 \
-  ARGS="vision.pretrained=true vision.lr=3e-5 run.out=runs/siglip2_pretrained"
+  ARGS="vision.pretrained=false vision.lr=3e-4 run.out=runs/siglip2_scratch"
 ```
 
 The fixed 384px grid uses Transformers' SiglipVisionModel. Full-frame
@@ -214,15 +213,19 @@ starter or mixed recipe with no spatial labels.
 
 Build `vision_mixed_grounded` once as above. The [decoder recipe](../configs/train/qwen3_siglip2.yaml)
 uses pretrained Qwen3-0.6B with rank-16 LoRA at 1e-4. SigLIP 2 starts
-with random weights and trains at 3e-4 along with the projection and
-box head. Only the Qwen3 base weights are frozen in LoRA mode.
+from its pretrained weights and trains at 3e-5 along with the projection
+and box head. Only the Qwen3 base weights are frozen in LoRA mode.
 
 ```sh
 make train-decoder CONFIG=configs/train/qwen3_siglip2.yaml GPUS=0
 
-# Larger dense Qwen3 with pretrained SigLIP 2
+# Random-init SigLIP 2 ablation
+make train-decoder CONFIG=configs/train/qwen3_siglip2.yaml GPUS=0 \
+  ARGS="vision.pretrained=false vision.lr=3e-4 run.out=runs/qwen3_siglip2_scratch"
+
+# Larger dense Qwen3
 make train-decoder CONFIG=configs/train/qwen3_siglip2.yaml GPUS=0,1 \
-  ARGS="model.id=Qwen/Qwen3-4B vision.pretrained=true vision.lr=3e-5 run.out=runs/qwen3_4b_pretrained"
+  ARGS="model.id=Qwen/Qwen3-4B run.out=runs/qwen3_4b"
 
 # Full Qwen3 fine-tuning with a frozen reference copy
 make train-decoder CONFIG=configs/train/qwen3_siglip2.yaml GPUS=0,1 \

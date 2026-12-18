@@ -570,7 +570,6 @@ class TrieDecoder(base.DecisionModel):
         self.settings = settings
         self.objective = objective or config.TrieObjectiveConfig()
         self.reference = reference
-        self.image_root = pathlib.Path(".")
 
     @property
     def unwrapped(self) -> "PreTrainedModel | PeftModel":
@@ -593,7 +592,7 @@ class TrieDecoder(base.DecisionModel):
         tower = self.vision
         if tower is None:
             raise ValueError("Image rows require vision.id")
-        return tower.read(self.image_root, row.image)
+        return tower.read(row.image)
 
     @classmethod
     def for_training(
@@ -630,7 +629,6 @@ class TrieDecoder(base.DecisionModel):
                     gradient_checkpointing_kwargs={"use_reentrant": False}
                 )
             result.network = VisualDecoder(network, tower)
-            result.image_root = pathlib.Path(cfg.data.source)
         return result
 
     @classmethod
@@ -692,7 +690,6 @@ class TrieDecoder(base.DecisionModel):
                 cfg.vision, network.config.hidden_size, checkpoint / "vision"
             )
             result.network = VisualDecoder(network, tower.to(device)).eval()
-            result.image_root = pathlib.Path(cfg.data.source)
         return result
 
     @property

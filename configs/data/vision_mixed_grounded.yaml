@@ -1,6 +1,6 @@
 # Prebuilt text splits plus image questions with and without evidence.
 out: ${oc.env:LLM_JEV_DATA,data}/splits/vision_mixed_grounded
-train_rows: 20000
+train_rows: 12000
 sources:
   text:
     weight: 50
