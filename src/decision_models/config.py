@@ -35,6 +35,8 @@ Loss = Literal["listwise", "sigmoid_norm", "sqrt_softplus"]
 Removal = Literal["reader", "full", "delete"]
 Precision = Literal["no", "bf16", "fp16"]
 Dtype = Literal["float32", "bfloat16"]
+# How image patches attend to each other inside a decoder; text stays causal.
+PrefixAttention = Literal["causal", "bidirectional"]
 Labels = Literal["gold", "gold+generated"]
 
 T = TypeVar("T")
@@ -263,7 +265,13 @@ class TrieObjectiveConfig:
 
 @dataclasses.dataclass
 class VisionConfig:
-    """Optional fixed-grid SigLIP 2 tower. Empty id selects text-only."""
+    """Optional fixed-grid SigLIP 2 tower. Empty id selects text-only.
+
+    Attributes:
+      prefix_attention: Decoders only. "bidirectional" lets every patch see
+        the whole image (a prefix-LM mask); "causal" keeps the LM's own mask.
+        Encoders are bidirectional everywhere and ignore it.
+    """
 
     id: str = ""
     revision: str | None = None
@@ -271,6 +279,7 @@ class VisionConfig:
     queries: int = 16
     box_weight: float = 1.0
     lr: float = 3e-4
+    prefix_attention: PrefixAttention = "bidirectional"
 
 
 @dataclasses.dataclass

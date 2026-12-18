@@ -16,6 +16,7 @@ from decision_models.data import storage
 from decision_models.losses import boxes
 from decision_models.models import decoder
 from decision_models.models import encoder
+from decision_models.models import vision
 from decision_models.training import encoder as train_encoder
 from decision_models.training import trainer
 
@@ -224,3 +225,58 @@ def test_qwen_mixed_training(mixed, decoder_dir, mode):
     # Preserve contiguous characters for Transformers' stop-string matcher.
     loaded.tokenizer.backend_tokenizer.decoder = decoders.Fuse()
     assert loaded.generate_answer(rows[1]) is not None
+
+
+def test_prefix_mask_is_bidirectional_only_over_patches():
+    pad = torch.tensor([[1, 1, 1, 0, 1, 1]])  # 3 patches, 1 pad, 2 text
+    mask = decoder._prefix_mask(pad, 3)[0, 0]
+    assert mask[:3, :3].all()  # patches see every patch
+    assert not mask[:3, 3:].any()  # but no text
+    causal = torch.ones(6, 6, dtype=torch.bool).tril() & pad.bool()
+    torch.testing.assert_close(mask[3:], causal[3:])  # text is unchanged
+
+
+@pytest.mark.parametrize("bidirectional", [False, True])
+def test_patches_see_later_patches_only_when_bidirectional(
+    decoder_dir, bidirectional
+):
+    lm = decoder.load_base(str(decoder_dir), torch.float32).eval()
+    width = lm.config.hidden_size
+    patches = torch.randn(1, 4, width)
+    ids = torch.tensor([[5, 6]])
+
+    def first_patch(p):
+        prefix = vision.Prefix(p, bidirectional)
+        inputs, mask = decoder._inputs(lm, ids, torch.ones_like(ids), prefix)
+        hidden = lm.model(
+            **inputs, position_ids=torch.arange(mask.size(1))[None]
+        ).last_hidden_state
+        return hidden[0, 0]
+
+    changed = patches.clone()
+    changed[0, -1] += 1  # only the last patch differs
+    moved = not torch.allclose(first_patch(patches), first_patch(changed))
+    assert moved == bidirectional
+
+
+def test_greedy_answer_matches_generate(decoder_dir, example):
+    model = decoder.TrieDecoder.for_inference(str(decoder_dir), device="cpu")
+    tok = model.tokenizer
+    prompt = decoder.prompt_ids(example, tok)
+    longest = max(map(len, decoder.candidates(tok, len(example.options))[0]))
+    ids = model.unwrapped.generate(
+        torch.tensor([prompt]),
+        max_new_tokens=longest,
+        do_sample=False,
+        eos_token_id=tok.eos_token_id,
+        pad_token_id=tok.pad_token_id,
+    )[0, len(prompt) :].tolist()
+    kept: list[int] = []  # generate's own stop strings need a real vocab
+    for t in ids:
+        if t == tok.eos_token_id:
+            break
+        kept.append(t)
+        if "]" in tok.decode(kept):
+            break
+    expected = tok.decode(kept)
+    assert model.generate_answer(example)[0] == expected

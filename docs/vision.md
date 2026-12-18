@@ -215,6 +215,9 @@ Build `vision_mixed_grounded` once as above. The [decoder recipe](../configs/tra
 uses pretrained Qwen3-0.6B with rank-16 LoRA at 1e-4. SigLIP 2 starts
 from its pretrained weights and trains at 3e-5 along with the projection
 and box head. Only the Qwen3 base weights are frozen in LoRA mode.
+The 576 patches attend to each other in both directions while the text
+stays causal (`vision.prefix_attention=bidirectional`, the default); set
+`vision.prefix_attention=causal` to keep the plain causal mask.
 
 ```sh
 make train-decoder CONFIG=configs/train/qwen3_siglip2.yaml GPUS=0

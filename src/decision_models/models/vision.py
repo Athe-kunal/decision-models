@@ -1,6 +1,7 @@
 """Fixed-resolution SigLIP 2 patches and option-conditioned box queries."""
 
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 from PIL import Image
@@ -12,6 +13,13 @@ from decision_models.data import schema
 from decision_models.data.vision import open_image
 from decision_models.losses import boxes
 from decision_models.models import base
+
+
+class Prefix(NamedTuple):
+    """Projected patches [1, P, width] and how they attend to each other."""
+
+    patches: torch.Tensor
+    bidirectional: bool
 
 
 class Vision(nn.Module):
@@ -82,6 +90,12 @@ class Vision(nn.Module):
     def forward(self, pixels: torch.Tensor) -> torch.Tensor:
         """Returns [1, patches, hidden] without pooling."""
         return self.project(self.tower(pixel_values=pixels).last_hidden_state)
+
+    def prefix(self, pixels: torch.Tensor) -> Prefix:
+        """The decoder's image prefix, carrying its attention mode."""
+        return Prefix(
+            self(pixels), self.cfg.prefix_attention == "bidirectional"
+        )
 
     def predict(
         self, patches: torch.Tensor, answer: torch.Tensor

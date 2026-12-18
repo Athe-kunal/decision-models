@@ -916,5 +916,5 @@ a.sec { text-decoration: none; }
 .vis-split { stroke: var(--muted); stroke-dasharray: 3 3; }
 .vis-axis { font: 10px var(--mono); fill: var(--muted); text-anchor: middle; }
 .vis-seq .vis-fig svg { max-width: 200px; }
-.vis-legend { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; justify-self: start; }
-.vis-legend span { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 8px; vertical-align: -1px; }
+.vis-card-text { display: grid; gap: 4px; justify-items: center; font-size: 15px; }
+.vis-card-text span { color: var(--muted); }

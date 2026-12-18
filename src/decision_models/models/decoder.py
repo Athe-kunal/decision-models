@@ -25,13 +25,13 @@ from decision_models import config
 from decision_models.data import prompts
 from decision_models.data import schema
 from decision_models.models import base
+from decision_models.models.vision import Prefix
 from decision_models.models.vision import Vision
 from decision_models.models.vision import regions
 
 if TYPE_CHECKING:
     from peft import PeftModel
     from transformers import PreTrainedModel
-    from transformers._typing import GenerativePreTrainedModel
 
 ANSWER_PREFIX = "Best answer: ["
 # The assistant turn up to the answer, as the Qwen3 chat template renders it
@@ -240,19 +240,39 @@ def _select_cache(cache: Any, rows: torch.Tensor) -> Any:
     return new
 
 
+def _prefix_mask(mask: torch.Tensor, size: int) -> torch.Tensor:
+    """[B, 1, L, L] causal mask whose first `size` positions see each other.
+
+    Padding keys stay hidden. Every row sees the patches, so none is empty.
+    """
+    n = mask.size(1)
+    allow = torch.ones(n, n, dtype=torch.bool, device=mask.device).tril()
+    allow[:size, :size] = True
+    return (allow & mask.bool()[:, None, :])[:, None]
+
+
 def _inputs(
     model: Any,
     ids: torch.Tensor,
     mask: torch.Tensor,
-    prefix: torch.Tensor | None,
+    prefix: Prefix | None,
 ) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
-    """Shares one image across trie branches and masks left padding."""
+    """Model inputs and the 2D padding mask that positions are counted from.
+
+    One image is shared across trie branches. Left padding is masked.
+    """
     if prefix is None:
-        return {"input_ids": ids}, mask
+        return {"input_ids": ids, "attention_mask": mask}, mask
     tokens = model.get_input_embeddings()(ids)
-    patches = prefix.to(tokens.dtype).expand(len(ids), -1, -1)
+    patches = prefix.patches.to(tokens.dtype).expand(len(ids), -1, -1)
     mask = torch.cat((mask.new_ones(patches.shape[:2]), mask), dim=1)
-    return {"inputs_embeds": torch.cat((patches, tokens), dim=1)}, mask
+    attention = (
+        _prefix_mask(mask, patches.size(1)) if prefix.bidirectional else mask
+    )
+    return {
+        "inputs_embeds": torch.cat((patches, tokens), dim=1),
+        "attention_mask": attention,
+    }, mask
 
 
 @torch.no_grad()
@@ -265,7 +285,7 @@ def score_batch(
     budget: int = 32768,
     max_rows: int = 64,
     return_mass: bool = False,
-    prefix: torch.Tensor | None = None,
+    prefix: Prefix | None = None,
 ) -> list[Any]:
     """S [K] for several prompts (with return_mass: (s, root legal mass)).
 
@@ -285,7 +305,6 @@ def score_batch(
     n = mask.size(1)
     out = model(
         **inputs,
-        attention_mask=mask,
         position_ids=(mask.cumsum(-1) - 1).clamp(min=0),
         use_cache=True,
         logits_to_keep=1,
@@ -419,7 +438,7 @@ def batched_logits(
     keep: Sequence[int],
     device: torch.device | str,
     pad: int,
-    prefix: torch.Tensor | None = None,
+    prefix: Prefix | None = None,
     ground: Vision | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
     """Logits at positions `keep` of the first sequence, and every last logit.
@@ -441,7 +460,6 @@ def batched_logits(
     )
     kwargs: dict[str, Any] = dict(
         **inputs,
-        attention_mask=mask,
         position_ids=(mask.cumsum(-1) - 1).clamp(min=0),
         use_cache=False,
     )
@@ -532,7 +550,7 @@ class VisualDecoder(nn.Module):
         """Shares the projected patches with the no-grad KL reference."""
         from decision_models.losses import trie
 
-        prefix = self.vision(pixels) if pixels is not None else None
+        prefix = self.vision.prefix(pixels) if pixels is not None else None
         terms = trie.compute(
             self.lm,
             ex,
@@ -765,13 +783,13 @@ class TrieDecoder(base.DecisionModel):
 
     def _image_scores(
         self, row: schema.Example, prompt: list[int]
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, Prefix]:
         """Prefills the visual prompt once for all candidate paths."""
         pixels = self._pixels(row)
         tower = self.vision
         if tower is None or pixels is None:
             raise ValueError("Expected an image and a SigLIP checkpoint")
-        prefix = tower(pixels)
+        prefix = tower.prefix(pixels)
         scores, mass = score_batch(
             self.unwrapped,
             [prompt],
@@ -825,31 +843,44 @@ class TrieDecoder(base.DecisionModel):
         prompt = prompt_ids(example, tok)
         k = len(example.options)
         longest = max(map(len, candidates(tok, k)[0]))
-        stop = [tok.convert_tokens_to_ids("<|im_end|>"), tok.eos_token_id]
-        # Causal LMs generate (GenerationMixin); PreTrainedModel does not.
-        lm = cast("GenerativePreTrainedModel", self.unwrapped)
+        stop = {tok.convert_tokens_to_ids("<|im_end|>"), tok.eos_token_id}
+        lm = self.unwrapped
         ids_in = torch.tensor([prompt], device=self.device)
         pixels = self._pixels(example)
         prefix = (
-            self.vision(pixels)
+            self.vision.prefix(pixels)
             if pixels is not None and self.vision is not None
             else None
         )
+        # A hand-rolled greedy loop: `generate` cannot extend the 4D mask of
+        # a bidirectional image prefix. Only the prefill needs that mask.
         inputs, mask = _inputs(lm, ids_in, torch.ones_like(ids_in), prefix)
-        # With embeddings only, generate returns just the new token IDs.
-        start = len(prompt) if prefix is None else 0
-        ids = lm.generate(
+        n = mask.size(1)
+        out = lm(
             **inputs,
-            attention_mask=mask,
-            max_new_tokens=longest,
-            do_sample=False,
-            eos_token_id=[t for t in stop if t is not None],
-            stop_strings=["]"],
-            tokenizer=tok,
-            pad_token_id=tok.pad_token_id,
+            position_ids=torch.arange(n, device=self.device)[None],
             use_cache=True,
-        )[0, start:].tolist()
-        text = tok.decode([t for t in ids if t not in stop])
+            logits_to_keep=1,
+        )
+        new: list[int] = []
+        for _ in range(longest):
+            token = int(out.logits[0, -1].argmax())
+            if token in stop:
+                break
+            new.append(token)
+            if "]" in tok.decode(new):
+                break
+            out = lm(
+                input_ids=torch.tensor([[token]], device=self.device),
+                attention_mask=mask.new_ones(1, n + len(new)),
+                position_ids=torch.tensor(
+                    [[n + len(new) - 1]], device=self.device
+                ),
+                past_key_values=out.past_key_values,
+                use_cache=True,
+                logits_to_keep=1,
+            )
+        text = tok.decode(new)
         match = re.match(r"(\d+)\]", text)
         if match and 1 <= int(match.group(1)) <= k:
             return text, int(match.group(1)) - 1

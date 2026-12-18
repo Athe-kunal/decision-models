@@ -105,7 +105,7 @@ def test_boxes():
         adapters.VisualCot, **row | {"bboxs": [[50, 0, 100.5, 60]]}, answer="no"
     )
     assert edge.image.boxes == ((0.5, 0, 1, 1),)
-    qa["rationale_choice_tokens"][1] = [{"object_indices": [0, 1]}]
+    qa = qa | {"rationale_choice_tokens": [[], [{"object_indices": [0, 1]}]]}
     vcr = _one(
         adapters.Vcr,
         **row,

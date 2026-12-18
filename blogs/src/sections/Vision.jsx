@@ -52,7 +52,6 @@ const STEPS = [
   { title: "Qwen3: one shared visual prefix" },
   { title: "Evidence head: 16 queries" },
   { title: "Matching and the box loss" },
-  { title: "Training: mix, rates, holdout" },
   { title: "Inference: answer, then evidence" },
 ];
 
@@ -93,16 +92,12 @@ function Text({ step }) {
     return (
       <>
         <Part label="What">
-          A row is the usual decision (question, options, gold) plus one image reference with optional evidence boxes.
-          Text-only rows from the earlier sections share the same schema and skip the tower entirely.
+          A question with options and a correct answer, as before, plus one image. Some images also come with boxes marking
+          where the evidence for the answer is.
         </Part>
         <Part label="Why">
-          One schema lets text and image rows be mixed, sampled and evaluated by the same trainer. The image itself stays
-          unmarked: boxes are training targets, never drawn on the input.
-        </Part>
-        <Part label="In code">
-          <code>schema.ImageRef(path, boxes, evidence)</code>. <code>boxes=None</code> means unlabelled, <code>()</code>{" "}
-          means "nothing to point at".
+          Text and image questions look the same, so they can be mixed in one training run. The boxes are only used as
+          training targets; the model always sees the plain image.
         </Part>
       </>
     );
@@ -110,18 +105,14 @@ function Text({ step }) {
     return (
       <>
         <Part label="What">
-          The whole image is resized to {SIZE} × {SIZE} and cut into {PATCH} × {PATCH} patches:
-          <Tex block>{`\\left(\\tfrac{${SIZE}}{${PATCH}}\\right)^2=${GRID}^2=${N}\\ \\text{patches}\\ \\to\\ \\mathbb R^{${N}\\times ${VIS}}`}</Tex>
-          SigLIP 2 Base (12 layers) encodes them; its pooling head is dropped, so every patch is kept.
+          The whole image is resized to {SIZE} × {SIZE} and cut into {PATCH} × {PATCH}-pixel patches:
+          <Tex block>{String.raw`\left(\tfrac{${SIZE}}{${PATCH}}\right)^2=${GRID}^2=${N}\ \text{patches}\ \to\ \mathbb R^{${N}\times ${VIS}}`}</Tex>
+          SigLIP 2 turns each patch into a vector, and all {N} are kept rather than pooled into one.
         </Part>
         <Part label="Why">
-          A fixed full-frame grid keeps normalized box coordinates valid with no cropping or tiling bookkeeping. The cost
-          is aspect distortion on very wide or tall images. SigLIP 2 starts pretrained by default; a random tower is the
-          ablation.
-        </Part>
-        <Part label="In code">
-          <code>Vision.pixels</code> (bilinear resize, scale to [−1, 1]) and <code>SiglipVisionModel</code> with{" "}
-          <code>vision_use_head=False</code>.
+          Resizing the whole frame keeps box positions meaningful without cropping or tiling. The cost is some stretching
+          of very wide or tall images. SigLIP 2 starts from its pretrained weights; a randomly initialised tower is the
+          comparison run.
         </Part>
       </>
     );
@@ -129,17 +120,12 @@ function Text({ step }) {
     return (
       <>
         <Part label="What">
-          A linear map and LayerNorm bring each patch to the language model's width ({WIDTH} for both backbones):
-          <Tex block>{`z_i=\\gamma\\odot\\operatorname{LN}(W v_i+b),\\quad W\\in\\mathbb R^{${WIDTH}\\times ${VIS}},\\ \\gamma_0=0.02`}</Tex>
+          A linear layer and a normalisation bring each patch to the language model's width ({WIDTH} for both models):
+          <Tex block>{String.raw`z_i=\gamma\odot\operatorname{LN}(W v_i+b),\quad W\in\mathbb R^{${WIDTH}\times ${VIS}},\ \gamma_0=0.02`}</Tex>
         </Part>
         <Part label="Why">
-          With γ starting at 0.02 the patches enter as small vectors, so the pretrained language model is barely disturbed
-          at step 0 and learns to read them gradually. The projected patches are computed once per image and reused.
-        </Part>
-        <Part label="In code">
-          <pre className="encl-code">{`norm = nn.LayerNorm(width)
-nn.init.constant_(norm.weight, 0.02)
-self.project = nn.Sequential(nn.Linear(${VIS}, width), norm)`}</pre>
+          Starting γ at 0.02 makes the patches small at first, so the pretrained language model is barely disturbed and
+          learns to use them gradually.
         </Part>
       </>
     );
@@ -147,17 +133,12 @@ self.project = nn.Sequential(nn.Linear(${VIS}, width), norm)`}</pre>
     return (
       <>
         <Part label="What">
-          The {N} patches are prepended to the token embeddings. Attention is bidirectional, so every mask sees the image
-          and every patch sees the question and options. Scores are read at the masks, shifted by {N}:
-          <Tex block>{`s_k=\\ell_{${N}+m_k}(\\text{yes})-\\ell_{${N}+m_k}(\\text{no})`}</Tex>
+          The {N} patches are placed before the text. Attention goes both ways: every option's mask sees the image, and
+          every patch sees the question and options. Scores are read at the masks as before:
+          <Tex block>{String.raw`s_k=\ell_{m_k}(\text{yes})-\ell_{m_k}(\text{no})`}</Tex>
         </Part>
         <Part label="Why">
-          This is the text recipe unchanged (sigmoid-norm loss, one pass for all K options); the image is just more
-          context. Rows run one per forward with SDPA, because FA2 packing has no slot for image embeddings.
-        </Part>
-        <Part label="In code">
-          <code>Scorer.hidden_states</code> concatenates <code>[patches, tokens]</code>; <code>build</code> rejects{" "}
-          <code>model.attention=varlen</code> when vision is on.
+          It is the same text recipe, with the image as extra context, and all options are still scored in one pass.
         </Part>
       </>
     );
@@ -165,17 +146,15 @@ self.project = nn.Sequential(nn.Linear(${VIS}, width), norm)`}</pre>
     return (
       <>
         <Part label="What">
-          The patches are a prefix to every branch of the answer trie. The prefix is expanded, not copied, across branches,
-          and the attention mask and positions grow by {N}.
-          <Tex block>{`\\text{input}=[\\,z_1..z_{${N}}\\,;\\ \\text{prompt}\\,;\\ \\text{“1]” or “2]”}\\,]`}</Tex>
+          The patches are a shared prefix in front of every candidate answer:
+          <Tex block>{String.raw`\text{input}=[\,z_1..z_{${N}}\,;\ \text{prompt}\,;\ \text{“1]” or “2]”}\,]`}</Tex>
+          The patches attend to each other in both directions, like the image they come from. The text stays causal: it
+          reads the image and earlier text, and the image never reads the text.
         </Part>
         <Part label="Why">
-          Causal attention means only the prompt and answer read the image. The KL anchors' frozen reference pass reuses
-          the same projected prefix, so both models see identical patches and the anchor measures only the LM change.
-        </Part>
-        <Part label="In code">
-          <code>decoder._inputs</code> builds <code>inputs_embeds</code>; <code>VisualDecoder</code> runs tower, Qwen3 and
-          head in one forward so DDP sees all three.
+          An image has no left-to-right order, so every patch should see the whole image. Keeping the text causal keeps
+          Qwen3's usual next-token setup. The image is encoded once and reused for every answer, and the frozen reference model used for the KL anchors sees
+          the same patches, so the anchors measure only how the language model changed.
         </Part>
       </>
     );
@@ -183,18 +162,14 @@ self.project = nn.Sequential(nn.Linear(${VIS}, width), norm)`}</pre>
     return (
       <>
         <Part label="What">
-          {Q} learned queries, each shifted by the answer's hidden state h, cross-attend (4 heads) to the patch states from
-          the language model's last layer. Each query outputs a box and an objectness logit:
+          {Q} learned queries, each combined with the chosen answer's hidden state h, look over the patches after the
+          language model has read them. Each query outputs a box and a confidence:
           <Tex block>{"x_0=\\sigma(r_1),\\quad x_1=x_0+(1-x_0)\\,\\sigma(r_3)"}</Tex>
-          and the same for y, so every box is valid by construction.
+          and likewise for y, so every box is valid.
         </Part>
         <Part label="Why">
-          Conditioning on the answer asks “where is the evidence for <i>this</i> option”, not “what is in the image”. Using
-          fused states rather than raw SigLIP output means the patches have already read the question.
-        </Part>
-        <Part label="In code">
-          <code>Vision.predict(patches, answer)</code>. The encoder passes the gold mask's state in training; Qwen3 passes the
-          state at the gold suffix's closing “]”.
+          Tying the queries to the answer asks “where is the evidence for this answer”, not “what is in the image”. The
+          patches have already seen the question, so they know what to look for.
         </Part>
       </>
     );
@@ -202,56 +177,51 @@ self.project = nn.Sequential(nn.Linear(${VIS}, width), norm)`}</pre>
     return (
       <>
         <Part label="Matching">
-          Queries are paired with targets by the Hungarian algorithm on
+          Each target box is paired with the query that fits it best:
           <Tex block>{"C_{ij}=5\\,\\lVert b_i-t_j\\rVert_1+2\\,(1-\\mathrm{GIoU}_{ij})-\\sigma(o_i)"}</Tex>
           Here query {LOSS.best + 1} wins with C = {f2(LOSS.rows[LOSS.best].match)}.
         </Part>
         <Part label="Loss">
-          <Tex block>{`L_{\\text{box}}=\\underbrace{${f2(LOSS.regression)}}_{\\text{matched }5L_1+2(1-\\mathrm{GIoU})}+\\underbrace{${f3(LOSS.bce)}}_{\\text{BCE, all queries}}=${f2(LOSS.total)}`}</Tex>
+          <Tex block>{String.raw`L_{\text{box}}=\underbrace{${f2(LOSS.regression)}}_{\text{matched }5L_1+2(1-\mathrm{GIoU})}+\underbrace{${f3(LOSS.bce)}}_{\text{confidence, all queries}}=${f2(LOSS.total)}`}</Tex>
           <Tex block>{"L=L_{\\text{decision}}+\\lambda\\,L_{\\text{box}},\\quad\\lambda=1"}</Tex>
         </Part>
         <Part label="Why">
-          Matching makes the loss independent of query order, and unmatched queries learn “no object”. Rows with{" "}
-          <code>boxes=None</code> skip this term; <code>()</code> trains background only. Toy boxes, real formula from{" "}
-          <code>losses/boxes.py</code>.
+          Pairing makes the loss independent of query order, and the unpaired queries learn to say “nothing here”. Images
+          without boxes simply skip this loss. The boxes here are made up; the formula is the one we train with.
         </Part>
       </>
     );
-  if (step === 7)
-    return (
+  return (
       <>
         <Part label="Data">
-          <code>vision_mixed_grounded</code>: 12,000 training rows, half text (the reasoning mix), 35% Visual7W with boxes,
-          15% ScienceQA-IMG without. Images are named by a hash of their pixels; eval images never appear in training.
+          12,000 training questions: half text, 35% Visual7W with boxes, 15% ScienceQA without. An image used for
+          evaluation never appears in training.
         </Part>
-        <Part label="Rates">
+        <Part label="Learning rates">
           <table className="results small-table">
-            <thead><tr><th></th><th>UltraBERT</th><th>Qwen3 (LoRA r16)</th></tr></thead>
+            <thead><tr><th></th><th>UltraBERT</th><th>Qwen3 (LoRA)</th></tr></thead>
             <tbody>
               <tr><th>language model</th><td>1.5e-5</td><td>1e-4</td></tr>
-              <tr><th>tower, projection, head</th><td>3e-5</td><td>3e-5</td></tr>
-              <tr><th>random-tower ablation</th><td>3e-4</td><td>3e-4</td></tr>
+              <tr><th>vision parts</th><td>3e-5</td><td>3e-5</td></tr>
+              <tr><th>vision, random start</th><td>3e-4</td><td>3e-4</td></tr>
             </tbody>
           </table>
         </Part>
         <Part label="Why">
-          The vision parameters get their own optimizer group so a pretrained tower moves gently and a random one fast.
-          Text rows leave the tower unused, so DDP runs with <code>find_unused_parameters</code>.
+          The vision parts get their own learning rate: a pretrained tower should move gently, a random one quickly.
+          Keeping half the data as text guards the text accuracy we already have.
         </Part>
       </>
     );
   return (
     <>
       <Part label="What">
-        Scoring needs no labels: the highest-scoring option is chosen first, then its state drives the evidence head. Boxes
-        with high objectness are the model's evidence for its own answer.
+        No labels are needed. The model picks the highest-scoring answer first, then uses that answer's state to find
+        boxes. Confident boxes are its evidence for its own answer.
       </Part>
-      <Part label="Per model">
-        UltraBERT reads the winning mask from the same pass (<code>ground=-1</code>). Qwen3 prefills the image prompt once
-        for all paths, then reruns the winning path through its closing “]” to get that state.
-      </Part>
-      <Part label="In code">
-        <code>predict_boxes(example)</code> returns the scores and [{Q}, 5] regions: corners plus objectness probability.
+      <Part label="Why">
+        The box explains the decision the model actually made, not the correct answer, so a wrong answer with a wrong box
+        is visible as such.
       </Part>
     </>
   );
@@ -267,7 +237,6 @@ function Visual({ step }) {
   if (step === 4) return <Sequence decoder />;
   if (step === 5) return <Head />;
   if (step === 6) return <Matching />;
-  if (step === 7) return <Mix />;
   return <Chart boxes={[{ box: TOY[0].box, cls: "vis-pred" }]} caption="Illustration: predicted [2] Right and its evidence box (toy output, not a trained run)" />;
 }
 
@@ -301,13 +270,11 @@ function Chart({ grid = false, boxes = [], caption }) {
 function RowView() {
   return (
     <div className="vis-row">
-      <Chart boxes={[{ box: GOLD, cls: "vis-gold" }]} caption="image + gold evidence box (a target, not drawn on the input)" />
-      <pre className="encl-code">{`question  Which bar is taller?
-options   [1] Left   [2] Right
-gold      2
-image     images/<sha256>.png
-boxes     ((${GOLD.join(", ")}),)
-evidence  visual_cot`}</pre>
+      <Chart boxes={[{ box: GOLD, cls: "vis-gold" }]} caption="the image, with the evidence box used as a training target" />
+      <div className="vis-card-text">
+        <b>Which bar is taller?</b>
+        <span>[1] Left · [2] Right · correct: [2]</span>
+      </div>
     </div>
   );
 }
@@ -344,7 +311,7 @@ function Sequence({ decoder }) {
           <span key={i} className={t === "<mask>" ? "vis-tok vis-mask" : "vis-tok"}>{t}</span>
         ))}
       </div>
-      <p className="viz-label">{decoder ? "causal: later tokens see the patches, patches do not see the text" : "bidirectional: patches and masks attend to each other"}</p>
+      <p className="viz-label">{decoder ? "patches see each other; text looks only backwards" : "bidirectional: patches and masks attend to each other"}</p>
       {decoder ? (
         <div className="vis-branches">
           {["1]", "2]"].map((b) => (
@@ -369,8 +336,9 @@ function AttnMask({ causal }) {
   return (
     <figure className="vis-fig">
       <svg viewBox={`0 0 ${W + at + 8} ${W + at + 8}`} role="img"
-        aria-label={causal ? "Causal mask: text attends to patches, patches do not attend to text" : "Full mask: patches and text attend to each other"}>
+        aria-label={causal ? "Prefix mask: patches attend to each other, text attends causally" : "Full mask: patches and text attend to each other"}>
         <path d={fill} className="vis-attn" />
+        {causal && <path d={`M${at} ${at} L${at + P} ${at} L${at + P} ${at + P} Z`} className="vis-attn" />}
         <rect x={at} y={at} width={W} height={W} className="vis-frame" />
         <line x1={at + P} x2={at + P} y1={at} y2={at + W} className="vis-split" />
         <line y1={at + P} y2={at + P} x1={at} x2={at + W} className="vis-split" />
@@ -429,29 +397,5 @@ function Matching() {
         </tbody>
       </table>
     </div>
-  );
-}
-
-function Mix() {
-  const parts = [
-    ["text (reasoning mix)", 50, "var(--m1)"],
-    ["Visual7W, with boxes", 35, "var(--m2)"],
-    ["ScienceQA-IMG, no boxes", 15, "var(--m3)"],
-  ];
-  const starts = parts.map((_, i) => parts.slice(0, i).reduce((a, p) => a + p[1], 0));
-  return (
-    <figure className="vis-fig">
-      <svg viewBox="0 0 400 40" role="img" aria-label="Training mix: 50% text, 35% Visual7W, 15% ScienceQA-IMG">
-        {parts.map(([name, w, c], i) => (
-          <rect key={name} x={starts[i] * 4 + 1} y={4} width={w * 4 - 2} height={30} rx={4} fill={c} />
-        ))}
-      </svg>
-      <ul className="vis-legend">
-        {parts.map(([name, w, c]) => (
-          <li key={name}><span style={{ background: c }} />{w}% {name}</li>
-        ))}
-      </ul>
-      <figcaption className="viz-label">12,000 training rows; held-out images are chosen by pixel hash before sampling</figcaption>
-    </figure>
   );
 }

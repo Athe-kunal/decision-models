@@ -19,6 +19,7 @@ from torch import nn
 from torch.profiler import record_function
 
 from decision_models.models import decoder
+from decision_models.models.vision import Prefix
 from decision_models.models.vision import Vision
 
 if TYPE_CHECKING:
@@ -159,7 +160,7 @@ def _logits(
     seqs: Sequence[Sequence[int]],
     device: torch.device | str,
     pad: int,
-    prefix: torch.Tensor | None = None,
+    prefix: Prefix | None = None,
     ground: Vision | None = None,
 ) -> TensorDict:
     """Gold-path logits, reply-start logits, and each sequence's last logits.
@@ -221,7 +222,7 @@ def compute(
     device: torch.device | str,
     pad: int,
     reference: nn.Module | None = None,
-    prefix: torch.Tensor | None = None,
+    prefix: Prefix | None = None,
     ground: Vision | None = None,
 ) -> TensorDict:
     """L_tree and the anchors L_mass, L_out, L_pos (Eqs. 2-3) for one row.
@@ -238,7 +239,7 @@ def compute(
       device: Where the inputs go.
       pad: The tokenizer's pad id.
       reference: p0 for full fine-tuning; None for LoRA.
-      prefix: Projected patches shared by current and reference passes.
+      prefix: Image prefix shared by current and reference passes.
       ground: Optional head for the gold suffix.
 
     Returns:
