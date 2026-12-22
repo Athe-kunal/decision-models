@@ -252,10 +252,7 @@ class Trainer:
             visual = set(tower.parameters())
             groups = [
                 {"params": [p for p in params if p not in visual]},
-                {
-                    "params": [p for p in params if p in visual],
-                    "lr": tower.cfg.lr,
-                },
+                *tower.groups(params),
             ]
             if tower.cfg.box_weight and not any(
                 (ref := train[i].image) is not None and ref.boxes is not None

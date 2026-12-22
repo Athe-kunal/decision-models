@@ -8,7 +8,10 @@ Metrics per dataset and their mean over datasets ("ALL"): accuracy of
 argmax s and mean log q(gold), q = softmax(s). Decoders also report the
 root's legal mass and, on `gen_per` rows per dataset, the validity and
 accuracy of unguided greedy text (eval_<tag>_examples.jsonl shows them).
-Writes eval_<tag>.json; with save_rows eval_<tag>_rows.json (per-row
+Image rows with gold boxes also report box_iou, the IoU of the most
+confident predicted box (for the model's own answer) with the nearest gold
+box, and box_hit, the share with IoU >= 0.5. Writes eval_<tag>.json; with
+save_rows eval_<tag>_rows.json (per-row
 correctness, for bootstrap intervals); with label_shares
 eval_<tag>_labels.json (gold vs predicted label shares, see `label_shares`).
 """
@@ -30,6 +33,7 @@ from decision_models import config
 from decision_models import models
 from decision_models.data import sampling
 from decision_models.data import schema
+from decision_models.losses import boxes
 from decision_models.models import base
 
 Metrics = dict[str, dict[str, float]]
@@ -48,6 +52,8 @@ class RowResult:
       root_legal_mass: Decoders: probability of a valid first answer token.
       gen_valid: Text mode (decoders, sampled rows): the reply is a valid "k]".
       gen_correct: Text mode: the reply names the gold option.
+      box_iou: Image rows with gold boxes: IoU of the most confident
+        predicted box with the nearest gold box.
     """
 
     id: str
@@ -58,6 +64,23 @@ class RowResult:
     root_legal_mass: float | None = None
     gen_valid: bool | None = None
     gen_correct: bool | None = None
+    box_iou: float | None = None
+
+
+def box_iou(model: base.DecisionModel, row: schema.Example) -> float | None:
+    """IoU of the model's most confident box with the nearest gold box.
+
+    None for rows without gold boxes and for models without a box head.
+    """
+    if row.image is None or not row.image.boxes:
+        return None
+    predicted = model.predict_boxes(row)
+    if predicted is None:
+        return None
+    regions = predicted[1].float().cpu()
+    top = regions[regions[:, 4].argmax(), :4]
+    gold = torch.tensor(row.image.boxes, dtype=torch.float32)
+    return boxes.iou(top[None], gold).max().item()
 
 
 def score_rows(
@@ -101,6 +124,7 @@ def score_rows(
                 root_legal_mass=mass,
                 gen_valid=gen_valid,
                 gen_correct=gen_correct,
+                box_iou=box_iou(model, row),
             )
         )
     return out
@@ -139,7 +163,8 @@ def macro_average(
 ) -> dict[str, float]:
     """The mean over datasets of each metric every dataset has ("ALL").
 
-    Row counts ("rows", "gen_rows") are not averaged; NaNs are skipped.
+    Row counts ("rows", "gen_rows", "box_rows") are not averaged; NaNs are
+    skipped.
 
     Raises:
       ValueError: If there are no datasets (no rows were selected).
@@ -153,7 +178,8 @@ def macro_average(
     keys = [
         k
         for k in rows[0]
-        if k not in ("rows", "gen_rows") and all(k in m for m in rows)
+        if k not in ("rows", "gen_rows", "box_rows")
+        and all(k in m for m in rows)
     ]
     out: dict[str, float] = {}
     for k in keys:
@@ -185,9 +211,15 @@ def summarize(results: Sequence[RowResult]) -> Metrics:
         if gen:
             m["gen_valid"] = _mean([float(bool(r.gen_valid)) for r in gen])
             m["gen_correct"] = _mean([float(bool(r.gen_correct)) for r in gen])
+        ious = [r.box_iou for r in rs if r.box_iou is not None]
+        if ious:
+            m["box_iou"] = _mean(ious)
+            m["box_hit"] = _mean([float(x >= 0.5) for x in ious])
         m["rows"] = len(rs)
         if gen:
             m["gen_rows"] = len(gen)
+        if ious:
+            m["box_rows"] = len(ious)
         metrics[name] = m
     metrics["ALL"] = macro_average(metrics)
     return metrics
@@ -288,7 +320,7 @@ def save_rows(
 
 
 def log_summary(tag: str, metrics: Metrics) -> None:
-    """Logs the mean metrics, then accuracy per dataset."""
+    """Logs the mean metrics, then accuracy and box quality per dataset."""
     logger.info(
         "eval {}: {}",
         tag,
@@ -303,6 +335,20 @@ def log_summary(tag: str, metrics: Metrics) -> None:
             if name != "ALL" and "accuracy" in m
         ),
     )
+    grounded = {
+        name: m
+        for name, m in metrics.items()
+        if name != "ALL" and "box_iou" in m
+    }
+    if grounded:
+        logger.info(
+            "eval {} box IoU / hit@0.5 per dataset: {}",
+            tag,
+            " ".join(
+                f"{name} {m['box_iou']:.3f}/{m['box_hit']:.3f}"
+                for name, m in grounded.items()
+            ),
+        )
 
 
 def main() -> None:

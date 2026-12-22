@@ -643,9 +643,7 @@ class TrieDecoder(base.DecisionModel):
                 raise ValueError("SigLIP decoder training requires Qwen3")
             tower = Vision(cfg.vision, network.config.hidden_size)
             if settings.gradient_checkpointing:
-                tower.tower.gradient_checkpointing_enable(
-                    gradient_checkpointing_kwargs={"use_reentrant": False}
-                )
+                tower.checkpoint()
             result.network = VisualDecoder(network, tower)
         return result
 

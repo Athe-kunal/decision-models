@@ -1,5 +1,8 @@
+# Train rows are filtered by gray-image answerability (vision-report.md):
+# build once with train_rows=1000000 into a pool, run
+# decision-models-filter-vision on it, then rebuild with keep_ids=<its output>.
 out: ${oc.env:LLM_JEV_DATA,data}/splits/vision_grounded
-train_rows: 30000
+train_rows: 12000
 require_boxes: true
 sources:
   visual7w:
@@ -12,8 +15,10 @@ sources:
     adapter: geo
     path: ${oc.env:LLM_JEV_DATA,data}/vision/geo/train/metadata.jsonl
   vsr:
-    weight: 5
+    weight: 35              # above its pool: the sampler takes every binary row
     adapter: visual_cot
     path: ${oc.env:LLM_JEV_DATA,data}/vision/visual_cot/metadata/vsr_cot_train.jsonl
     images: ${oc.env:LLM_JEV_DATA,data}/vision/visual_cot/images/vsr
-  vcr: {weight: 15, adapter: vcr, repo: Rowan/vcr, subset: image_examples}
+  # VCR (weak boxes) is skipped for now: the build would cache all ~80k of its
+  # images. Re-add it once sources take a record limit.
+  # vcr: {weight: 15, adapter: vcr, repo: Rowan/vcr, subset: image_examples}

@@ -35,6 +35,7 @@ dev = ["pytest", "ruff", "ty==0.0.104"]
 
 [project.scripts]
 decision-models-build-vision = "decision_models.data.vision.build:main"
+decision-models-filter-vision = "decision_models.data.vision.text_filter:main"
 decision-models-build-data = "decision_models.data.build:main"
 decision-models-train-decoder = "decision_models.training.decoder:main"
 decision-models-train-encoder = "decision_models.training.encoder:main"

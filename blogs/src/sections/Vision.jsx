@@ -6,6 +6,7 @@ import { Part, Tex } from "../components/Math.jsx";
 // Fixed by configs/train/{ultrabert,qwen3}_siglip2.yaml and the pinned
 // google/siglip2-base-patch16-384 config.
 const SIZE = 384, PATCH = 16, GRID = SIZE / PATCH, N = GRID * GRID; // 576
+const POOL = 2, T = N / (POOL * POOL); // 144 image tokens
 const VIS = 768, WIDTH = 1024, Q = 16;
 
 // The worked chart in normalized xyxy: the right bar is taller.
@@ -46,7 +47,7 @@ const f3 = (x) => x.toFixed(3);
 
 const STEPS = [
   { title: "One question, one image" },
-  { title: "Pixels to 576 patches" },
+  { title: "Pixels to 144 image tokens" },
   { title: "Project to the language width" },
   { title: "UltraBERT: one bidirectional pass" },
   { title: "Qwen3: one shared visual prefix" },
@@ -106,12 +107,14 @@ function Text({ step }) {
       <>
         <Part label="What">
           The whole image is resized to {SIZE} × {SIZE} and cut into {PATCH} × {PATCH}-pixel patches:
-          <Tex block>{String.raw`\left(\tfrac{${SIZE}}{${PATCH}}\right)^2=${GRID}^2=${N}\ \text{patches}\ \to\ \mathbb R^{${N}\times ${VIS}}`}</Tex>
-          SigLIP 2 turns each patch into a vector, and all {N} are kept rather than pooled into one.
+          <Tex block>{String.raw`\left(\tfrac{${SIZE}}{${PATCH}}\right)^2=${GRID}^2=${N}\ \text{patches}`}</Tex>
+          SigLIP 2 turns each patch into a vector, and each {POOL} × {POOL} block of neighbours is averaged:
+          <Tex block>{String.raw`\tfrac{${N}}{${POOL}\times${POOL}}=${T}\ \text{tokens}\ \to\ \mathbb R^{${T}\times ${VIS}}`}</Tex>
         </Part>
         <Part label="Why">
           Resizing the whole frame keeps box positions meaningful without cropping or tiling. The cost is some stretching
-          of very wide or tall images. SigLIP 2 starts from its pretrained weights; a randomly initialised tower is the
+          of very wide or tall images. With all {N} patches, the image outnumbered a ~60-token question ten to one, and
+          UltraBERT could not even memorise 64 training questions; with {T}, it can. SigLIP 2 starts from its pretrained weights; a randomly initialised tower is the
           comparison run.
         </Part>
       </>
@@ -133,7 +136,7 @@ function Text({ step }) {
     return (
       <>
         <Part label="What">
-          The {N} patches are placed before the text. Attention goes both ways: every option's mask sees the image, and
+          The {T} image tokens are placed before the text. Attention goes both ways: every option's mask sees the image, and
           every patch sees the question and options. Scores are read at the masks as before:
           <Tex block>{String.raw`s_k=\ell_{m_k}(\text{yes})-\ell_{m_k}(\text{no})`}</Tex>
         </Part>
@@ -147,7 +150,7 @@ function Text({ step }) {
       <>
         <Part label="What">
           The patches are a shared prefix in front of every candidate answer:
-          <Tex block>{String.raw`\text{input}=[\,z_1..z_{${N}}\,;\ \text{prompt}\,;\ \text{“1]” or “2]”}\,]`}</Tex>
+          <Tex block>{String.raw`\text{input}=[\,z_1..z_{${T}}\,;\ \text{prompt}\,;\ \text{“1]” or “2]”}\,]`}</Tex>
           The patches attend to each other in both directions, like the image they come from. The text stays causal: it
           reads the image and earlier text, and the image never reads the text.
         </Part>
@@ -183,33 +186,11 @@ function Text({ step }) {
         </Part>
         <Part label="Loss">
           <Tex block>{String.raw`L_{\text{box}}=\underbrace{${f2(LOSS.regression)}}_{\text{matched }5L_1+2(1-\mathrm{GIoU})}+\underbrace{${f3(LOSS.bce)}}_{\text{confidence, all queries}}=${f2(LOSS.total)}`}</Tex>
-          <Tex block>{"L=L_{\\text{decision}}+\\lambda\\,L_{\\text{box}},\\quad\\lambda=1"}</Tex>
+          <Tex block>{"L=L_{\\text{decision}}+\\lambda\\,L_{\\text{box}},\\quad\\lambda=0.1"}</Tex>
         </Part>
         <Part label="Why">
           Pairing makes the loss independent of query order, and the unpaired queries learn to say “nothing here”. Images
           without boxes simply skip this loss. The boxes here are made up; the formula is the one we train with.
-        </Part>
-      </>
-    );
-  return (
-      <>
-        <Part label="Data">
-          12,000 training questions: half text, 35% Visual7W with boxes, 15% ScienceQA without. An image used for
-          evaluation never appears in training.
-        </Part>
-        <Part label="Learning rates">
-          <table className="results small-table">
-            <thead><tr><th></th><th>UltraBERT</th><th>Qwen3 (LoRA)</th></tr></thead>
-            <tbody>
-              <tr><th>language model</th><td>1.5e-5</td><td>1e-4</td></tr>
-              <tr><th>vision parts</th><td>3e-5</td><td>3e-5</td></tr>
-              <tr><th>vision, random start</th><td>3e-4</td><td>3e-4</td></tr>
-            </tbody>
-          </table>
-        </Part>
-        <Part label="Why">
-          The vision parts get their own learning rate: a pretrained tower should move gently, a random one quickly.
-          Keeping half the data as text guards the text accuracy we already have.
         </Part>
       </>
     );
@@ -283,9 +264,10 @@ function Projection() {
   const stages = [
     ["image", `${SIZE} × ${SIZE} × 3`],
     ["SigLIP 2 Base", `${N} × ${VIS} patch states`],
-    ["Linear", `${N} × ${WIDTH}`],
-    ["LayerNorm, γ = 0.02", `${N} × ${WIDTH}, small at step 0`],
-    ["prefix", `${N} extra positions before the text`],
+    [`${POOL} × ${POOL} average`, `${T} × ${VIS}`],
+    ["Linear", `${T} × ${WIDTH}`],
+    ["LayerNorm, γ = 0.02", `${T} × ${WIDTH}, small at step 0`],
+    ["prefix", `${T} extra positions before the text`],
   ];
   return (
     <div className="pipeline">
@@ -306,7 +288,7 @@ function Sequence({ decoder }) {
   return (
     <div className="vis-seq">
       <div className="vis-tokens">
-        <span className="vis-patches">{N} patches</span>
+        <span className="vis-patches">{T} image tokens</span>
         {text.map((t, i) => (
           <span key={i} className={t === "<mask>" ? "vis-tok vis-mask" : "vis-tok"}>{t}</span>
         ))}
@@ -322,7 +304,7 @@ function Sequence({ decoder }) {
           <p className="viz-label">each trie branch reuses the same projected patches; the reference pass does too</p>
         </div>
       ) : (
-        <p className="viz-label">s₁, s₂ read at positions {N} + m₁, {N} + m₂</p>
+        <p className="viz-label">s₁, s₂ read at positions {T} + m₁, {T} + m₂</p>
       )}
       <AttnMask causal={decoder} />
     </div>
@@ -356,7 +338,7 @@ function Head() {
   const stages = [
     ["h (answer state)", "gold mask, or gold “]”, 1 × 1024"],
     [`${Q} queries + h`, `${Q} × ${WIDTH}`],
-    ["cross-attention", `keys, values: ${N} fused patch states`],
+    ["cross-attention", `keys, values: ${T} fused image states`],
     ["LayerNorm → Linear(5)", "x₀, y₀, fx, fy, objectness"],
     ["boxes", `${Q} × 4 corners + ${Q} objectness`],
   ];

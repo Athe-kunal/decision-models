@@ -268,6 +268,14 @@ class VisionConfig:
     """Optional fixed-grid SigLIP 2 tower. Empty id selects text-only.
 
     Attributes:
+      lr: Learning rate of the SigLIP tower.
+      head_lr: Learning rate of the new layers (projection, box queries,
+        cross-attention and box head), which start from random weights.
+      freeze_tower: Keep the tower's weights fixed; only the new layers and
+        the language model train.
+      pool: Average k x k neighbouring patches before projection, so the
+        24 x 24 grid becomes (24 / k)^2 image tokens. 576 patches against a
+        short question made training unstable.
       prefix_attention: Decoders only. "bidirectional" lets every patch see
         the whole image (a prefix-LM mask); "causal" keeps the LM's own mask.
         Encoders are bidirectional everywhere and ignore it.
@@ -279,6 +287,9 @@ class VisionConfig:
     queries: int = 16
     box_weight: float = 1.0
     lr: float = 3e-4
+    head_lr: float = 1e-4
+    freeze_tower: bool = False
+    pool: int = 1
     prefix_attention: PrefixAttention = "bidirectional"
 
 

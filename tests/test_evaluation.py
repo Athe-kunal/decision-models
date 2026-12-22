@@ -1,7 +1,11 @@
+import dataclasses
+
 import pytest
+import torch
 
 from decision_models import config
 from decision_models.citation import evaluate as cite_evaluate
+from decision_models.data import schema
 from decision_models.evaluation import evaluate
 
 
@@ -43,6 +47,32 @@ def test_rows_are_scored_in_one_call(monkeypatch, trie_decoder, example):
 def test_encoder_has_no_decoder_metrics(masked_encoder, example) -> None:
     metrics = evaluate.summarize(evaluate.score_rows(masked_encoder, [example]))
     assert set(metrics["ALL"]) == {"accuracy", "log_p_gold"}
+
+
+def test_box_iou_uses_the_most_confident_box(
+    monkeypatch, masked_encoder, example
+) -> None:
+    gold = ((0.0, 0.0, 0.5, 0.5), (0.5, 0.5, 1.0, 1.0))
+    row = dataclasses.replace(example, image=schema.ImageRef("x.png", gold))
+    regions = torch.tensor(
+        [
+            [0.0, 0.0, 0.5, 0.25, 0.9],  # half of the first gold box
+            [0.5, 0.5, 1.0, 1.0, 0.1],  # exact, but less confident
+        ]
+    )
+    monkeypatch.setattr(
+        masked_encoder, "predict_boxes", lambda r: (torch.zeros(2), regions)
+    )
+    assert evaluate.box_iou(masked_encoder, row) == pytest.approx(0.5)
+    blank = dataclasses.replace(row, image=schema.ImageRef("x.png", None))
+    assert evaluate.box_iou(masked_encoder, blank) is None
+    results = [
+        evaluate.RowResult("a", "s", True, 0.0, 0, box_iou=0.5),
+        evaluate.RowResult("b", "s", True, 0.0, 0, box_iou=0.2),
+        evaluate.RowResult("c", "s", True, 0.0, 0),
+    ]
+    m = evaluate.summarize(results)["s"]
+    assert (m["box_iou"], m["box_hit"], m["box_rows"]) == (0.35, 0.5, 2)
 
 
 def test_label_shares(masked_encoder, example) -> None:

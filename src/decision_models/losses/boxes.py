@@ -9,12 +9,26 @@ def _area(size: torch.Tensor) -> torch.Tensor:
     return size.clamp_min(0).prod(-1)
 
 
-def giou(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-    """Pairwise generalized IoU for [queries, 4] and [targets, 4]."""
+def _overlap_union(
+    pred: torch.Tensor, target: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
     lo, hi = pred[:, None, :2], pred[:, None, 2:]
     left, right = target[:, :2], target[:, 2:]
     overlap = _area(torch.minimum(hi, right) - torch.maximum(lo, left))
-    union = _area(hi - lo) + _area(right - left) - overlap
+    return overlap, _area(hi - lo) + _area(right - left) - overlap
+
+
+def iou(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """Pairwise IoU for [queries, 4] and [targets, 4]."""
+    overlap, union = _overlap_union(pred, target)
+    return overlap / union.clamp_min(1e-8)
+
+
+def giou(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """Pairwise generalized IoU for [queries, 4] and [targets, 4]."""
+    overlap, union = _overlap_union(pred, target)
+    lo, hi = pred[:, None, :2], pred[:, None, 2:]
+    left, right = target[:, :2], target[:, 2:]
     hull = _area(torch.maximum(hi, right) - torch.minimum(lo, left))
     return overlap / union.clamp_min(1e-8) + union / hull.clamp_min(1e-8) - 1
 

@@ -28,7 +28,7 @@ need staging. Explicit CLI paths take precedence.
 | [vision_starter.yaml](../configs/data/vision_starter.yaml) | 10k | AI2D, ScienceQA-IMG and TextbookQA |
 | [vision_mixed.yaml](../configs/data/vision_mixed.yaml) | 10k | Half existing text decisions, half starter images |
 | [vision_mixed_grounded.yaml](../configs/data/vision_mixed_grounded.yaml) | 12k | 50% text, 35% grounded Visual7W, 15% ScienceQA-IMG |
-| [vision_grounded.yaml](../configs/data/vision_grounded.yaml) | 30k | Visual7W, binary VSR, GeoEvidence and weakly grounded VCR |
+| [vision_grounded.yaml](../configs/data/vision_grounded.yaml) | 12k | Visual7W, binary VSR and GeoEvidence (VCR off for now) |
 | [vision_joint.yaml](../configs/data/vision_joint.yaml) | 100k | Twelve decision sources, with optional evidence |
 
 The grounded warm-up uses only decisions with nonempty box labels. Pure
@@ -180,26 +180,36 @@ decision-models-build-vision --config configs/data/vision_mixed_grounded.yaml
 make train-encoder CONFIG=configs/train/ultrabert_siglip2.yaml GPUS=0
 ```
 
-The default trains pretrained UltraBERT-380M at 1.5e-5 and the pretrained
+The default trains pretrained UltraBERT-380M at 1.5e-5 with the listwise
+loss, keeps the pretrained
 [SigLIP 2 Base](https://huggingface.co/google/siglip2-base-patch16-384)
-vision tower, projection and box head at 3e-5. For a random-tower ablation,
-train from scratch at a higher rate in a separate run directory.
+tower frozen (`vision.freeze_tower`) and trains the new projection and box
+head at `vision.head_lr` 1e-4. Set `vision.freeze_tower=false` to also tune
+the tower at `vision.lr`. For a random-tower ablation, train the tower from
+scratch at a higher rate in a separate run directory.
 
 ```sh
 make train-encoder CONFIG=configs/train/ultrabert_siglip2.yaml GPUS=0,1 \
-  ARGS="vision.pretrained=false vision.lr=3e-4 run.out=runs/siglip2_scratch"
+  ARGS="vision.pretrained=false vision.freeze_tower=false vision.lr=3e-4 run.out=runs/siglip2_scratch"
 ```
 
 The fixed 384px grid uses Transformers' SiglipVisionModel. Full-frame
-resizing preserves normalized xyxy coordinates. The 576 projected patches
-precede the text in UltraBERT and count toward data.max_tokens. Use SDPA
+resizing preserves normalized xyxy coordinates. `vision.pool=2` averages
+each 2x2 block of the 24x24 patch grid, so 144 projected tokens precede the
+text in UltraBERT and count toward data.max_tokens. With all 576 patches
+against a ~60-token question, UltraBERT-150M could not even memorize 64
+training rows; pooled, it does. Use SDPA
 with one row per forward. Text-only rows bypass vision entirely.
 
 The existing shuffled-mask loss runs on every row. On annotated images
 the gold option's contextual mask state conditions 16 learned queries over
-the fused patch states. Hungarian matching pairs queries with targets using
+the fused patch states. The box loss reads that mask state but does not
+train it, so it cannot move the option scores. Hungarian matching pairs queries with targets using
 objectness, L1 and generalized IoU. The row objective adds
-`vision.box_weight * (BCE + 5 * L1 + 2 * (1 - GIoU))` to the decision loss.
+`vision.box_weight * (BCE + 5 * L1 + 2 * (1 - GIoU))` to the decision loss. The
+UltraBERT recipes use `vision.box_weight=0.1`: at 1.0 the box gradient
+through the patch states outweighed the decision gradient and the decision
+did not train.
 Missing boxes skip localization. An explicit empty list trains background
 only. Increase vision.queries for dense annotations. At most that many
 targets can match per image.
@@ -212,9 +222,9 @@ starter or mixed recipe with no spatial labels.
 ## Train Qwen3 with SigLIP 2
 
 Build `vision_mixed_grounded` once as above. The [decoder recipe](../configs/train/qwen3_siglip2.yaml)
-uses pretrained Qwen3-0.6B with rank-16 LoRA at 1e-4. SigLIP 2 starts
-from its pretrained weights and trains at 3e-5 along with the projection
-and box head. Only the Qwen3 base weights are frozen in LoRA mode.
+uses pretrained Qwen3-0.6B with rank-16 LoRA at 1e-4. The pretrained
+SigLIP 2 tower stays frozen; the projection and box head train at 1e-4.
+Set `vision.freeze_tower=false` to tune the tower at `vision.lr`.
 The 576 patches attend to each other in both directions while the text
 stays causal (`vision.prefix_attention=bidirectional`, the default); set
 `vision.prefix_attention=causal` to keep the plain causal mask.
@@ -224,7 +234,7 @@ make train-decoder CONFIG=configs/train/qwen3_siglip2.yaml GPUS=0
 
 # Random-init SigLIP 2 ablation
 make train-decoder CONFIG=configs/train/qwen3_siglip2.yaml GPUS=0 \
-  ARGS="vision.pretrained=false vision.lr=3e-4 run.out=runs/qwen3_siglip2_scratch"
+  ARGS="vision.pretrained=false vision.freeze_tower=false vision.lr=3e-4 run.out=runs/qwen3_siglip2_scratch"
 
 # Larger dense Qwen3
 make train-decoder CONFIG=configs/train/qwen3_siglip2.yaml GPUS=0,1 \

@@ -119,7 +119,7 @@ def _check_gradients(model, rows, language):
             assert any(
                 p.grad is not None and p.grad.abs().sum() > 0
                 for p in tower.tower.parameters()
-            )
+            ) == (not tower.cfg.freeze_tower)
     model.network.zero_grad(set_to_none=True)
 
 
@@ -176,6 +176,44 @@ def test_pretrained_tower(mixed):
     torch.testing.assert_close(
         next(saved.vision_model.parameters()), next(branch.tower.parameters())
     )
+
+
+def test_box_loss_reads_the_answer_without_training_it(mixed):
+    cfg, _, _ = mixed
+    tower = vision.Vision(cfg.vision, 32)
+    answer = torch.randn(32, requires_grad=True)
+    tower.predict(torch.randn(4, 32), answer).sum().backward()
+    assert answer.grad is None
+    assert tower.queries.grad is not None
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_vision_groups(mixed, frozen):
+    cfg, _, _ = mixed
+    settings = dataclasses.replace(
+        cfg.vision, lr=1e-5, head_lr=1e-3, freeze_tower=frozen
+    )
+    tower = vision.Vision(settings, 32)
+    params = [p for p in tower.parameters() if p.requires_grad]
+    groups = tower.groups(params)
+    assert [g["lr"] for g in groups] == ([1e-3] if frozen else [1e-5, 1e-3])
+    assert sum(len(g["params"]) for g in groups) == len(params)
+    assert any(p is tower.queries for p in groups[-1]["params"])
+    trains = any(p.requires_grad for p in tower.tower.parameters())
+    assert trains == (not frozen)
+
+
+def test_pool_averages_neighbouring_patches(mixed):
+    cfg, _, _ = mixed
+    tower = vision.Vision(dataclasses.replace(cfg.vision, pool=2), 32)
+    assert (tower.grid, tower.tokens) == (4, 4)
+    tower.project = torch.nn.Identity()  # ty: ignore[invalid-assignment]
+    pixels = torch.randn(1, 3, 16, 16)
+    patches = tower.tower(pixel_values=pixels).last_hidden_state
+    corner = patches[0, [0, 1, 4, 5]].mean(0)  # top-left 2x2 of the 4x4 grid
+    torch.testing.assert_close(tower(pixels)[0, 0], corner)
+    with pytest.raises(ValueError, match="divide"):
+        vision.Vision(dataclasses.replace(cfg.vision, pool=3), 32)
 
 
 def test_matching():
@@ -264,7 +302,7 @@ def test_greedy_answer_matches_generate(decoder_dir, example):
     tok = model.tokenizer
     prompt = decoder.prompt_ids(example, tok)
     longest = max(map(len, decoder.candidates(tok, len(example.options))[0]))
-    ids = model.unwrapped.generate(
+    ids = model.unwrapped.generate(  # ty: ignore[not-callable]
         torch.tensor([prompt]),
         max_new_tokens=longest,
         do_sample=False,

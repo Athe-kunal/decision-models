@@ -7,6 +7,7 @@ from pathlib import Path
 
 from PIL import Image
 import pytest
+import torch
 
 from decision_models.data import normalize
 from decision_models.data import sampling
@@ -15,6 +16,7 @@ from decision_models.data import storage
 from decision_models.data.vision import adapters
 from decision_models.data.vision import build
 from decision_models.data.vision import open_image
+from decision_models.data.vision import text_filter
 
 
 def _one(cls, **row):
@@ -189,6 +191,9 @@ def test_build_round_trip(tmp_path):
     )
     result = build.build(cfg)
     assert result["dropped"] == {"copies": 96, "invalid": 64}
+    assert result["train_binary_answers"] == {
+        name: {"two": n} for name, n in result["train"].items()
+    }
     train = storage.load_examples(cfg.out, "train")
     held = storage.load_examples(cfg.out, "eval")
     assert len(train) + len(held) == 96
@@ -215,6 +220,21 @@ def test_build_round_trip(tmp_path):
     assert {r.group for r in stage} == {r.group for r in train} - {
         train[0].group
     }
+    kept = tmp_path / "keep"
+    kept.write_text(train[1].id)
+    cfg = dataclasses.replace(
+        cfg,
+        keep_ids=str(kept),
+        exclude_groups="",
+        require_boxes=False,
+        out=str(tmp_path / "kept"),
+    )
+    result = build.build(cfg)
+    assert [r.id for r in storage.load_examples(cfg.out, "train")] == [
+        train[1].id
+    ]
+    assert len(storage.load_examples(cfg.out, "eval")) == len(held)
+    assert result["dropped"]["filtered"] > 0
 
 
 def test_invalid_source(tmp_path: Path):
@@ -302,3 +322,31 @@ def test_shared_schema_and_mixed_splits(tmp_path, example):
     assert normalize.visual_key(
         "g", "Q", plain.options
     ) != normalize.visual_key("g", "Q", plain.options, combined.parts)
+
+
+def test_text_answerable_needs_every_order():
+    class Picks:
+        """Prefers option "two"; with `first`, always picks option 0."""
+
+        def __init__(self, first):
+            self.first = first
+
+        def score(self, examples):
+            assert all(r.image is None for r in examples)
+            return [
+                torch.tensor(
+                    [
+                        float(i == 0 if self.first else o == "two")
+                        for i, o in enumerate(r.options)
+                    ]
+                )
+                for r in examples
+            ]
+
+    rows = [
+        schema.Example(str(i), "a", (), "Q", ("one", "two", "three"), 1)
+        for i in range(20)
+    ]
+    assert all(text_filter.text_answerable(Picks(False), rows, 3, seed=0))
+    lucky = text_filter.text_answerable(Picks(True), rows, 3, seed=0, batch=7)
+    assert sum(lucky) < len(rows)

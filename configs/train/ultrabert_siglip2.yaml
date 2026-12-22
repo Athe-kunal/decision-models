@@ -9,8 +9,11 @@ vision:
   id: google/siglip2-base-patch16-384
   revision: f775b65a79762255128c981547af89addcfe0f88
   pretrained: true
-  lr: 3.0e-5
-  box_weight: 1.0
+  lr: 3.0e-5              # tower, when it trains
+  head_lr: 1.0e-4         # projection and box head (random init)
+  freeze_tower: true
+  pool: 2                 # 2x2 patches: 144 image tokens, not 576
+  box_weight: 0.1         # at 1.0 the box gradient drowned out the decision
   queries: 16
 format:
   yes_token: " yes"
@@ -19,7 +22,7 @@ data:
   source: ${oc.env:LLM_JEV_DATA,data}/splits/vision_mixed_grounded
   max_tokens: 32768
 optim:
-  loss: sigmoid_norm
+  loss: listwise          # shift-invariant: scores can't saturate together
   lr: 1.5e-5
   batch_size: 32
 run:

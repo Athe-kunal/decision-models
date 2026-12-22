@@ -62,6 +62,7 @@ class Build:
     seed: int = config.SEED
     require_boxes: bool = False
     exclude_groups: str = ""
+    keep_ids: str = ""  # train only on these row ids (eval is unfiltered)
 
 
 def _records(source: Source) -> Iterable[adapters.Row]:
@@ -217,6 +218,10 @@ def build(
             continue
         draw = random.Random(f"{cfg.seed}:{row.group}").random()
         (held if draw < cfg.eval_fraction else candidates).append(row)
+    if cfg.keep_ids:
+        keep = set(Path(cfg.keep_ids).read_text().split())
+        counts["filtered"] = sum(r.id not in keep for r in candidates)
+        candidates = [r for r in candidates if r.id in keep]
     pools = sampling.by_source(candidates)
     # Keep existing text splits intact. Sample each text folder as one
     # weighted pool while preserving original source labels for metrics.
@@ -247,6 +252,13 @@ def build(
     for split, part in (("train", train), ("eval", held)):
         storage.save(storage.to_dataset(part), out / f"{split}.parquet")
         manifest[split] = dict(collections.Counter(r.source for r in part))
+        # Yes/no balance: the option text shows a skew, the position does not.
+        manifest[f"{split}_binary_answers"] = {
+            name: dict(
+                collections.Counter(r.answer for r in part if r.source == name)
+            )
+            for name in sorted({r.source for r in part if len(r.options) == 2})
+        }
         manifest[f"{split}_evidence"] = dict(
             collections.Counter(
                 r.image.evidence if r.image else "text_only" for r in part

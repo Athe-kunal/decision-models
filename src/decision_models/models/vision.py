@@ -35,9 +35,15 @@ class Vision(nn.Module):
         from transformers import SiglipVisionConfig
         from transformers import SiglipVisionModel
 
-        if cfg.queries < 1 or cfg.box_weight < 0 or cfg.lr <= 0:
+        if (
+            cfg.queries < 1
+            or cfg.box_weight < 0
+            or cfg.lr <= 0
+            or cfg.head_lr <= 0
+            or cfg.pool < 1
+        ):
             raise ValueError(
-                "Invalid vision queries, loss weight or learning rate"
+                "Invalid vision queries, loss weight, learning rates or pool"
             )
         # Fixed-grid SigLIP 2 checkpoints use the SigLIP vision model type.
         source = str(checkpoint) if checkpoint else cfg.id
@@ -50,13 +56,17 @@ class Vision(nn.Module):
         ):
             raise ValueError("Expected a square fixed-resolution SigLIP grid")
         self.size = spec.image_size
-        self.tokens = (self.size // spec.patch_size) ** 2
+        self.grid = self.size // spec.patch_size
+        if self.grid % cfg.pool:
+            raise ValueError(f"vision.pool must divide the {self.grid} grid")
+        self.tokens = (self.grid // cfg.pool) ** 2
         if cfg.pretrained and not checkpoint:
             self.tower = SiglipVisionModel.from_pretrained(
                 source, config=spec, revision=revision, dtype=torch.float32
             )
         else:
             self.tower = SiglipVisionModel(spec)
+        self.tower.requires_grad_(not cfg.freeze_tower)
         norm = nn.LayerNorm(width)
         nn.init.constant_(norm.weight, 0.02)
         self.project = nn.Sequential(nn.Linear(spec.hidden_size, width), norm)
@@ -71,6 +81,30 @@ class Vision(nn.Module):
                     weights_only=True,
                 )
             )
+
+    def checkpoint(self) -> None:
+        """Recomputes tower activations in the backward pass when it trains."""
+        if not self.cfg.freeze_tower:
+            self.tower.gradient_checkpointing_enable(
+                gradient_checkpointing_kwargs={"use_reentrant": False}
+            )
+
+    def groups(self, params: list[nn.Parameter]) -> list[dict]:
+        """Optimizer groups of `params` in this module: tower, then new layers.
+
+        The new layers start from random weights and need a higher rate than
+        the pretrained tower. Empty groups (a frozen tower) are left out.
+        """
+        tower = set(self.tower.parameters())
+        mine = set(self.parameters())
+        split = [
+            ([p for p in params if p in tower], self.cfg.lr),
+            (
+                [p for p in params if p in mine and p not in tower],
+                self.cfg.head_lr,
+            ),
+        ]
+        return [{"params": ps, "lr": lr} for ps, lr in split if ps]
 
     def save(self, path: Path) -> None:
         """Saves the tower config and all visual weights for offline reload."""
@@ -88,8 +122,15 @@ class Vision(nn.Module):
         )
 
     def forward(self, pixels: torch.Tensor) -> torch.Tensor:
-        """Returns [1, patches, hidden] without pooling."""
-        return self.project(self.tower(pixel_values=pixels).last_hidden_state)
+        """Returns [1, tokens, hidden]: patches, pooled by vision.pool."""
+        patches = self.tower(pixel_values=pixels).last_hidden_state
+        if self.cfg.pool > 1:
+            grid = patches.unflatten(1, (self.grid, self.grid)).permute(
+                0, 3, 1, 2
+            )
+            pooled = nn.functional.avg_pool2d(grid, self.cfg.pool)
+            patches = pooled.flatten(2).transpose(1, 2)
+        return self.project(patches)
 
     def prefix(self, pixels: torch.Tensor) -> Prefix:
         """The decoder's image prefix, carrying its attention mode."""
@@ -100,8 +141,12 @@ class Vision(nn.Module):
     def predict(
         self, patches: torch.Tensor, answer: torch.Tensor
     ) -> torch.Tensor:
-        """Queries contextual patches with the mask or answer suffix state."""
-        query = self.queries + answer.to(self.queries.dtype)
+        """Queries contextual patches with the mask or answer suffix state.
+
+        The answer state is read, not trained, by the box loss: its gradient
+        would otherwise move the option scores, which then saturate.
+        """
+        query = self.queries + answer.detach().to(self.queries.dtype)
         patches = patches.to(query.dtype)
         features, _ = self.attend(query, patches, patches, need_weights=False)
         raw = self.head(query + features).float()

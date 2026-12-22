@@ -30,14 +30,11 @@ def build(
         cfg.vision,
     )
     if cfg.model.gradient_checkpointing:
-        kwargs = {"use_reentrant": False}
         model.network.model.gradient_checkpointing_enable(
-            gradient_checkpointing_kwargs=kwargs
+            gradient_checkpointing_kwargs={"use_reentrant": False}
         )
         if model.network.vision is not None:
-            model.network.vision.tower.gradient_checkpointing_enable(
-                gradient_checkpointing_kwargs=kwargs
-            )
+            model.network.vision.checkpoint()
     return model
 
 

@@ -199,6 +199,16 @@ class DecisionModel(abc.ABC):
         del example
         return None
 
+    def predict_boxes(
+        self, example: schema.Example
+    ) -> tuple[torch.Tensor, torch.Tensor] | None:
+        """S [K] and [Q, 5] boxes (xyxy, confidence) for the predicted option.
+
+        None if the model has no box head.
+        """
+        del example
+        return None
+
     def predict(self, example: schema.Example) -> int:
         """The index of the chosen option."""
         return int(self.score([example])[0].argmax())
