@@ -91,6 +91,17 @@ def test_mixed_gradients(mixed):
     _check_gradients(model, rows, model.unwrapped.model)
 
 
+def test_frozen_lm_trains_only_vision(mixed):
+    cfg, _, rows = mixed
+    cfg.model.freeze_lm = True
+    model = train_encoder.build(cfg, torch.device("cpu"))
+    model.train()
+    assert not any(p.requires_grad for p in model.unwrapped.model.parameters())
+    model.loss(rows[1], random.Random(5)).loss.backward()
+    grad = model.vision.project[0].weight.grad
+    assert grad is not None and grad.abs().sum() > 0
+
+
 def _check_gradients(model, rows, language):
     model.train()
     tower = model.vision

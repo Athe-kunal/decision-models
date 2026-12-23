@@ -10,6 +10,7 @@ section. Recipe and architecture live in `docs/vision.md`.
 - **The image adds about 2 points.** The model mostly answers from the question and options, not the image.
 - **Boxes are deferred.** At every weight tried, the box loss hurt decisions, and the boxes never beat a box around the whole image.
 - **Split without GeoEvidence built** (`splits/vision_grounded_nogeo`, 10 min): train is Visual7W 9,978 + VSR 2,022 = 12,000 rows (VSR was 706); eval is Visual7W 500 + VSR 202.
+- **Filtering didn't help (2026-12-22).** 380M trained decisions-only on the filtered split scores 0.536 on the test part with real images and 0.529 with gray: the image is worth 0.7 points, against 1.8 unfiltered. VSR, which has 2,022 balanced rows that only the image can answer, is still at chance (0.471). The image information isn't reaching the decision, so the data mix isn't the bottleneck.
 - **Filtered split built** (`splits/vision_grounded_filtered`): 29% of the 34,894 pool rows were answerable from text and dropped. The 12k train split is Visual7W 8,753, GeoEvidence 2,020, VSR 1,227; eval is unfiltered. VSR kept rows lean "No" (see below).
 
 ## How we pick training rows: gray-image filtering
@@ -58,6 +59,57 @@ Pool build 35 min, filter 48 min (GPU 0), final build 35 min.
 
 The text model doesn't know Visual7W's priors. The vision model, once trained, answers "why" at 0.95 with gray images. This is the limitation noted above.
 
+### Training on the filtered split (2026-12-22)
+
+- **Final split:** Visual7W 8,107, GeoEvidence 1,871, VSR 2,022 (No 971 / Yes 1,051); eval unchanged (VSR 101 / 101). Rebuild 6 min (images cached), training 36 min.
+- **Training loss:** 0.97 → 0.63 by step 375. The model still learns the text side.
+
+| Test part (902 rows) | Geo | Visual7W | VSR | All |
+|---|---|---|---|---|
+| Real image | 0.490 | 0.647 | 0.471 | 0.536 |
+| Gray image | 0.482 | 0.635 | 0.471 | 0.529 |
+| Unfiltered run, real image | 0.615 | 0.670 | 0.471 | 0.585 |
+
+**Reading:**
+- Removing the rows a text model answers made the model worse overall, mostly on Geo, and no more reliant on the image.
+- 2,022 balanced VSR rows, which only the image can answer, still leave VSR at chance.
+- So the image content doesn't reach the decision through the current projection, whatever the data. The next test is the pathway itself: train on VSR alone, or on COCO "is there a ___" questions. If that stays at chance, add an alignment stage (projection trained on captions).
+
+## Finding 5: the projection never learns (2026-12-22)
+
+Measured on `runs/ultrabert_380m_siglip2_decision` (script `pathway.py` in the session scratchpad; 24 dev rows).
+
+**Measurements:**
+- **The projection is still essentially random after training.** Linear weight std is 0.02082, against 0.02083 for PyTorch's init. The LayerNorm scale only drifted to 0.017–0.023 from its 0.02 init. Same in all three trained runs. At `head_lr` 1e-4 over 375 steps, Adam can barely move it.
+- **Scale is not the problem:** image tokens have norm 0.65, text embeddings 0.69.
+- **The option masks mostly ignore the image.** The 144 image tokens are about 72% of the sequence, but they get only 1–15% of the masks' attention: 2–4% through layers 1–14, rising to 8–15% in layers 15–23.
+- **The image does change the mask states:** real vs gray differ by 10–30% in hidden-state norm. But the scores don't change, so the shift is not about the scene's content.
+- **Layout:** 16 of 24 layers are local (±128 tokens). The masks sit about 53 tokens after the image, so local layers see only the last ~75 image tokens (bottom half of the grid). Global layers (every third) see all of it.
+
+**Root cause:**
+1. The language model is asked to read a random projection of SigLIP from only 12k rows.
+2. It learns the text faster and leaves the image path alone.
+3. No data filter can fix this. The projection needs its own training signal and a much higher learning rate, with the text side unable to take the shortcut.
+
+**Proposed fix: two-stage training, as in LLaVA.**
+1. **Stage 1, align the projection.** The text side is initialised from the text-trained decision model (`runs/text_ultrabert_380m_softmax_yes`) and frozen; the tower is frozen too. Only the projection trains, at lr 1e-3. The frozen text side already makes decisions and can't learn new text tells, so the loss can only drop through the image.
+2. **Stage 2, train everything.** Unfreeze the text side (lr 1.5e-5) with the projection at 1e-4.
+
+**Success check:** with the gray image, stage 1 starts at the text model's own score; real-image accuracy has to rise above it, VSR included.
+
+### Stage 1 result: failed (2026-12-22)
+
+Run `runs/ultrabert_380m_siglip2_stage1` (GPU 3, 34 min): text side from `runs/text_ultrabert_380m_softmax_yes`, frozen (`model.freeze_lm=true`, `format.no_token=null`), tower frozen, projection at lr 1e-3, decisions only, filtered split. 5.0M trainable parameters.
+
+| | All | Geo | Visual7W | VSR |
+|---|---|---|---|---|
+| Test, real image | 0.331 | 0.282 | 0.250 | 0.461 |
+| Test, gray image | 0.356 | 0.287 | 0.260 | 0.520 |
+
+- **Chance level, and gray beats real.** Train loss went from 1.45 (first 75 logged steps) to 1.21 (rest): just the warmup settling, not learning. The projection did move (W std 0.0208 → 0.0229), so the learning rate was not the limit.
+- **Why:** the 12k filtered rows are, by construction, the rows the frozen text model gets wrong, and each carries one hard visual question. That is far too little signal to teach a random 768→1024 map how to talk to a frozen BERT. LLaVA aligns its projection on ~558k image-caption pairs before any task data.
+- **Next:** stage 1 needs an alignment task with plenty of rows that only the image can answer. Image-caption matching as a decision fits our format with no new machinery: "Which caption describes the image?", the true caption against 3 captions of other images (e.g. COCO captions, 118k images × 5 captions). The text alone can't pick the answer, and SigLIP was trained for exactly this match, so the gradient reaches the projection.
+
 ### Evidence so far (per source, before row filtering)
 
 Gray-image accuracy of the 380M decisions-only model on the test part:
@@ -92,6 +144,8 @@ All runs on one A100 (GPU 0 or 1). Dev = 300 rows, so ±5 points per dataset is 
 | Qwen3-0.6B, pool 2, box weight 0.1 | 105 min | 0.327 → 0.380 | | | gradient norm 100s–3,500 |
 | 380M, grounded, fixes | 37 min | 0.400 → 0.497 | | | loss only starts falling after step 100 |
 | **380M, decisions only** | 36 min | 0.400 → 0.600 | **0.585** | **0.567** | best; image worth ~2 points |
+| 380M, decisions only, filtered split (VSR exempt) | 36 min | 0.400 → 0.540 | 0.536 | 0.529 | image worth 0.7 points; Geo 0.49 (was 0.615) |
+| 380M stage 1: text model frozen, projection only (lr 1e-3), filtered split | 34 min | 0.367 → 0.367 | 0.331 | 0.356 | chance; projection can't align from 12k hard rows |
 
 Per dataset, 380M decisions only, test part:
 
@@ -217,8 +271,8 @@ No run beats the whole-image box. The box loss also slowed or stopped decision l
 1. ~~Fix the VSR yes/no bias~~ Done: VSR is exempt (`text_filter exempt=[vsr]`). All 2,022 rows are kept, 52% "Yes". Its gray-image accuracy is already at chance, so filtering it only added bias. The manifest now records the yes/no balance (`train_binary_answers`, `eval_binary_answers`).
    - Only VSR is yes/no. Visual7W and GeoEvidence are 4-option; gold positions are 25% each, and no answer exceeds 7%.
    - The keep list (`keep_ids_vsr_exempt.txt`) is the 3-pass list plus every VSR id. That matches rerunning the filter with `exempt=[vsr]`, since rows are scored independently.
-2. Train 380M decisions-only on `splits/vision_grounded_filtered`. Report test and gray-image scores, also on a filtered test subset.
-3. If the shortcut persists: filter with a model trained on these rows with gray images.
+2. ~~Train 380M decisions-only on the filtered split~~ Done: 0.536 real / 0.529 gray; the image is still unused.
+3. Two-stage training (Finding 5): first align the projection with the text side frozen (initialised from the text decision model, lr 1e-3), then train everything.
 3. Make the gray-image evaluation a config flag (it is a scratch script today).
 4. If the image still adds little, add an alignment stage: train the projection alone, with UltraBERT frozen, on image captions using masked-word prediction.
 5. Baselines: text-only UltraBERT on the same rows; Qwen3 decisions only.

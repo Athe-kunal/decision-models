@@ -189,6 +189,8 @@ class EncoderModelConfig:
         pass (about 4x faster). The loss is the same sum over rows. Without
         varlen (e.g. sdpa) training runs one row per forward pass.
       gradient_checkpointing: Recompute activations in the backward pass.
+      freeze_lm: Keep the language model's weights fixed, so only the vision
+        layers train (stage 1 of two-stage image training).
     """
 
     id: str = MISSING
@@ -197,6 +199,7 @@ class EncoderModelConfig:
     pack_tokens: int = 32768
     pack_train: bool = True
     gradient_checkpointing: bool = True
+    freeze_lm: bool = False
 
 
 @dataclasses.dataclass

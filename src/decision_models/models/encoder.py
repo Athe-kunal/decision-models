@@ -375,6 +375,7 @@ class MaskedEncoder(base.DecisionModel):
         model = load_mlm(
             model_cfg.id, model_cfg.revision, model_cfg.attention, dtype
         )
+        model.requires_grad_(not model_cfg.freeze_lm)
         scorer = Scorer(model, *verbalizer_ids(tokenizer, fmt))
         if vision_cfg and vision_cfg.id:
             scorer.vision = Vision(
